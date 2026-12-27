@@ -61,28 +61,20 @@ namespace Immersion {
 
     internal static partial class TaskbarSession {
         [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent,IntPtr after,string cls,string title);
+        // TranslucentTB 2026.4 owns this top-level window while its background
+        // worker is active. Only observe its presence, never send it commands.
+        internal static bool ExternalBackground {
+            get{return FindWindowEx(IntPtr.Zero,IntPtr.Zero,"TTB_WorkerWindow",null)!=IntPtr.Zero;}
+        }
         [DllImport("user32.dll")] static extern bool IsWindow(IntPtr h);
         [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
         [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr h,int cmd);
         [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h,int index);
-        [DllImport("user32.dll")] static extern int SetWindowLong(IntPtr h,int index,int value);
-        [DllImport("user32.dll")] static extern bool SetLayeredWindowAttributes(IntPtr h,uint key,byte alpha,uint flags);
-        [DllImport("user32.dll")] static extern bool GetLayeredWindowAttributes(IntPtr h,out uint key,out byte alpha,out uint flags);
         [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
         [DllImport("user32.dll")] static extern bool SetWindowCompositionAttribute(IntPtr h,ref Composition data);
         [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h,uint msg,IntPtr wp,IntPtr lp);
         [StructLayout(LayoutKind.Sequential)] struct Composition {public int Id;public IntPtr Data;public UIntPtr Size;}
-        [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)] struct OsVersion {
-            public int Size,Major,Minor,Build,Platform;
-            [MarshalAs(UnmanagedType.ByValTStr,SizeConst=128)]public string ServicePack;
-        }
-        [DllImport("ntdll.dll",CharSet=CharSet.Unicode)] static extern int RtlGetVersion(ref OsVersion version);
-        static bool HasXamlTaskbar(){
-            var version=new OsVersion{Size=Marshal.SizeOf(typeof(OsVersion))};
-            return RtlGetVersion(ref version)!=0 || version.Build>=22621;
-        }
-        const int Style=-20,Layered=0x80000;
-        const uint Alpha=2;
+        const int Style=-20;
         static bool Accent(IntPtr handle,bool transparent){
             var values=new int[]{transparent?2:0,transparent?2:0,0,0};
             var pin=GCHandle.Alloc(values,GCHandleType.Pinned);
@@ -101,9 +93,35 @@ namespace Immersion {
         [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr window,uint flags);
         [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern bool GetMonitorInfo(IntPtr monitor,ref MonitorInfo info);
         [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
+        [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread,ref GuiInfo info);
+        [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h,System.Text.StringBuilder name,int size);
+        [StructLayout(LayoutKind.Sequential)] struct GuiInfo {
+            internal int Size,Flags;
+            internal IntPtr Active,Focus,Capture,Menu,Move,Caret;
+            internal Area CaretBounds;
+        }
+        static bool Interacting(IntPtr tray){
+            if(GetAsyncKeyState(1)<0 || GetAsyncKeyState(2)<0 || GetAsyncKeyState(4)<0)return true;
+            var gui=new GuiInfo{Size=Marshal.SizeOf(typeof(GuiInfo))};
+            if(!GetGUIThreadInfo(0,ref gui) || (gui.Flags&30)!=0 ||
+               gui.Menu!=IntPtr.Zero || gui.Capture!=IntPtr.Zero || gui.Move!=IntPtr.Zero)return true;
+            var front=GetForegroundWindow();
+            if(front==tray || front==IntPtr.Zero)return true;
+            var name=new System.Text.StringBuilder(128);
+            GetClassName(front,name,name.Capacity);
+            switch(name.ToString()){
+                case "#32768":case "Windows.UI.Core.CoreWindow":case "XamlExplorerHostIslandWindow":
+                case "TopLevelWindowForOverflowXamlIsland":case "NotifyIconOverflowWindow":
+                case "TaskListThumbnailWnd":case "Shell_TrayWnd":case "Shell_SecondaryTrayWnd":return true;
+            }
+            return false;
+        }
         internal sealed class Reveal {
-            long until;
-            internal void Reset(){until=0;}
+            internal const int LeaveMs=150;
+            bool active;
+            long leftAt=-1;
+            internal void Reset(){active=false;leftAt=-1;}
             internal static int EdgeDistance(Area screen,Area bar,Cursor p){
                 bool horizontal=bar.Right-bar.Left>=bar.Bottom-bar.Top;
                 bool end=horizontal?bar.Top+bar.Bottom>=screen.Top+screen.Bottom:
@@ -115,13 +133,19 @@ namespace Immersion {
                                         (end?screen.Right-1-p.X:p.X-screen.Left);
                 return cross>=start && cross<stop && distance>=0?distance:int.MaxValue;
             }
-            internal bool Show(BarMode mode,Area screen,Area bar,Cursor p,long now){
-                if(mode!=BarMode.Auto){until=0;return mode==BarMode.Normal;}
+            internal bool Show(BarMode mode,Area screen,Area bar,Cursor p,long now,bool busy=false){
+                if(mode!=BarMode.Auto){Reset();return mode==BarMode.Normal;}
                 int distance=EdgeDistance(screen,bar,p);
                 int size=Math.Min(bar.Bottom-bar.Top,bar.Right-bar.Left);
-                if(distance<2 || (now<until && distance<size+3))until=now+550;
-                return now<until;
+                if(distance<2)active=true;
+                if(!active)return false;
+                if(distance<size+3 || busy)leftAt=-1;
+                else if(leftAt<0)leftAt=now;
+                else if(now-leftAt>=LeaveMs)Reset();
+                return active;
             }
+            internal bool Leaving {get{return leftAt>=0;}}
+            internal bool Due(long now){return Leaving && now-leftAt>=LeaveMs;}
         }
         static readonly Stopwatch clock=Stopwatch.StartNew();
         static uint appPid;
@@ -168,21 +192,18 @@ namespace Immersion {
         }
         sealed class Bar {
             readonly Reveal reveal=new Reveal();
+            internal bool LeavePending {get{return reveal.Leaving;}}
+            Area tucked;
+            bool haveTucked;
             bool requested;
-            internal void Prime(){
-                if(!HasXamlTaskbar() || NativeBarRetracted() || glass!=null)return;
-                glass=new Glass(h);
-                glass.Draw(true);
-            }
-            // Leave the work area and the return animation to Explorer. Only
-            // accelerate an edge entry, never push back against a native hide.
+            // Only accelerate a pointer reveal. Do not fight shell-initiated changes.
             void FastReveal(Area screen,Area bounds,Area path,Cursor p){
                 if(Reveal.EdgeDistance(screen,bounds,p)>=2){
                     requested=false;return;
                 }
                 if(requested || IsHungAppWindow(h))return;
                 if(path.Left==bounds.Left && path.Top==bounds.Top){requested=true;return;}
-                if(clearRequested && !PrepareColor())return;
+                if(clearRequested)PrepareColor();
                 // NOSENDCHANGING | NOACTIVATE | NOZORDER | NOSIZE. Tell the
                 // shell to resume its XAML content and native leave handling.
                 const uint positionOnly=0x0415,wmActivate=6;
@@ -193,36 +214,30 @@ namespace Immersion {
                     SetWindowPos(h,IntPtr.Zero,bounds.Left,bounds.Top,0,0,positionOnly);
                     return;
                 }
-                Area actual;
-                if(glass!=null && GetWindowRect(h,out actual) &&
-                    actual.Left==path.Left && actual.Top==path.Top)glass.ShowReady(actual);
             }
-            Glass glass;
-            internal void RemoveGlass(){
-                if(glass!=null){glass.Dispose();glass=null;}
+            void TrackNative(Area screen,Area bounds,Area path,Cursor p){
+                bool edge=Reveal.EdgeDistance(screen,bounds,p)<2;
+                if(Retracted(screen,bounds)){
+                    tucked=bounds;haveTucked=true;
+                    if(!edge)reveal.Reset();
+                }
+                FastReveal(screen,bounds,path,p);
+                bool pending=reveal.Leaving;
+                long now=clock.ElapsedMilliseconds;
+                if(reveal.Show(BarMode.Auto,screen,path,p,now,
+                    reveal.Due(now) && Interacting(h)) || !pending || !haveTucked)return;
+                // Only return an edge-opened bar to an observed shell position.
+                // A different monitor geometry or a slide in progress belongs to Explorer.
+                var target=RevealPath(screen,tucked);
+                if(bounds.Left!=path.Left || bounds.Top!=path.Top || path.Left!=target.Left ||
+                   path.Right!=target.Right || path.Top!=target.Top || path.Bottom!=target.Bottom ||
+                   !Retracted(screen,tucked) || IsHungAppWindow(h))return;
+                const uint positionOnly=0x0415;
+                if(SetWindowPos(h,IntPtr.Zero,tucked.Left,tucked.Top,0,0,positionOnly)){
+                    PostMessage(h,6,IntPtr.Zero,GetForegroundWindow());
+                }
             }
             bool clearRequested;
-            bool NativeBarRetracted(){
-                if(!IsWindowVisible(h))return true;
-                var info=new MonitorInfo{Size=Marshal.SizeOf(typeof(MonitorInfo))};
-                Area rect;
-                if(!GetMonitorInfo(MonitorFromWindow(h,2),ref info) || !GetWindowRect(h,out rect))return false;
-                return Retracted(info.Screen,rect);
-            }
-            internal bool Repaint(){
-                if(!SameWindow()){RemoveGlass();return true;}
-                if(!clearRequested)return true;
-                if(!PrepareColor())return false;
-                if(!usedLayer)return true;
-                // Windows can slide a visible HWND off-screen. Pause only the
-                // foreground capture, never restore the opaque shell background.
-                if(NativeBarRetracted()){
-                    if(glass!=null)glass.Hide();
-                    return true;
-                }
-                if(glass==null)glass=new Glass(h);
-                return glass.Draw();
-            }
             internal bool Track(BarMode mode){
                 if(mode==BarMode.Normal)return true;
                 if(!SameWindow())return false;
@@ -235,18 +250,17 @@ namespace Immersion {
                 KeepDockBehind(h,path);
                 if(nativeHide){
                     if(!Visibility(true))return false;
-                    FastReveal(monitor.Screen,bounds,path,p);
+                    TrackNative(monitor.Screen,bounds,path,p);
                     return true;
                 }
-                bool show=reveal.Show(mode,monitor.Screen,bounds,p,clock.ElapsedMilliseconds);
+                long now=clock.ElapsedMilliseconds;
+                bool show=reveal.Show(mode,monitor.Screen,bounds,p,now,reveal.Due(now) && Interacting(h));
                 return Visibility(show);
             }
             readonly IntPtr h;
             readonly uint owner;
             readonly bool originalVisible;
-            bool appliedHide,appliedClear,usedLayer,wasLayer;
-            uint key,flags;
-            byte alpha;
+            bool appliedHide,appliedClear;
             internal Bar(IntPtr handle){
                 h=handle;GetWindowThreadProcessId(h,out owner);
                 originalVisible=IsWindowVisible(h);
@@ -255,11 +269,10 @@ namespace Immersion {
                 uint pid;return IsWindow(h) && GetWindowThreadProcessId(h,out pid)!=0 && pid==owner;
             }
             bool Visibility(bool show){
-                if(!show && glass!=null)glass.Hide();
                 if(IsWindowVisible(h)==show)return true;
                 // The first visible frame must already be transparent, including
                 // when transparency was enabled while the taskbar was hidden.
-                if(show && clearRequested && !PrepareColor())return false;
+                if(show && clearRequested)PrepareColor();
                 ShowWindowAsync(h,show?8:0);
                 for(int i=0;i<25;i++){
                     Thread.Sleep(10);
@@ -268,62 +281,35 @@ namespace Immersion {
                 return false;
             }
             bool RestoreColor(){
-                RemoveGlass();
                 if(!appliedClear)return true;
-                bool ok;
-                if(!usedLayer)ok=Accent(h,false);
-                else if(wasLayer)ok=SetLayeredWindowAttributes(h,key,alpha,flags);
-                else{
-                    if((GetWindowLong(h,Style)&Layered)!=0){
-                        SetLayeredWindowAttributes(h,0,255,Alpha);
-                        SetWindowLong(h,Style,GetWindowLong(h,Style)&~Layered);
-                    }
-                    ok=(GetWindowLong(h,Style)&Layered)==0;
-                }
-                if(ok)appliedClear=false;
-                return ok;
+                if(!ExternalBackground && !Accent(h,false))return false;
+                appliedClear=false;
+                return true;
             }
-            bool PrepareColor(){
-                if(!appliedClear){
-                    if(!HasXamlTaskbar() && Accent(h,true)){
-                        appliedClear=true;usedLayer=false;return true;
-                    }
-                    // Newer taskbars draw a XAML fill above the window accent.
-                    // Keep native hit testing, paint the foreground at full opacity.
-                    usedLayer=true;
-                    wasLayer=(GetWindowLong(h,Style)&Layered)!=0;
-                    if(wasLayer && !GetLayeredWindowAttributes(h,out key,out alpha,out flags))return false;
-                    appliedClear=true;
-                }
-                if(!usedLayer)return true;
-                int style=GetWindowLong(h,Style);
-                if((style&Layered)==0)SetWindowLong(h,Style,style|Layered);
-                // Zero alpha makes the shell ignore clicks. One is the lowest
-                // value that keeps native hit-testing active.
-                const byte opacity=1;
-                uint currentKey,currentFlags;byte current;
-                if(GetLayeredWindowAttributes(h,out currentKey,out current,out currentFlags) &&
-                    (currentFlags&Alpha)!=0 && current==opacity)return true;
-                return SetLayeredWindowAttributes(h,wasLayer?key:0,opacity,wasLayer?flags|Alpha:Alpha);
+            // Only request a compositor background change. Some Windows 11
+            // themes keep their own fill. Never fade or redraw the shell icons.
+            void PrepareColor(){
+                if(ExternalBackground){appliedClear=false;return;}
+                if(Accent(h,true))appliedClear=true;
             }
             internal bool Apply(bool clear,BarMode mode){
                 if(!SameWindow())return false;
                 clearRequested=clear;
-                if(!(clear?PrepareColor():RestoreColor()))return false;
-                if(mode!=BarMode.Auto){reveal.Reset();requested=false;}
+                if(clear)PrepareColor();else if(!RestoreColor())return false;
+                if(mode!=BarMode.Auto){reveal.Reset();requested=false;haveTucked=false;}
                 if(mode!=BarMode.Normal){appliedHide=true;return Track(mode);}
                 if(!appliedHide)return true;
                 if(!Visibility(originalVisible))return false;
                 appliedHide=false;return true;
             }
             internal void Restore(){
-                if(!SameWindow()){RemoveGlass();return;}
+                if(!SameWindow())return;
                 clearRequested=false;
                 try{RestoreColor();}finally{if(appliedHide)Visibility(originalVisible);}
             }
         }
         static readonly Dictionary<IntPtr,Bar> bars=new Dictionary<IntPtr,Bar>();
-        static bool Update(bool clear,BarMode mode,bool prime=false){
+        static bool Update(bool clear,BarMode mode){
             bool found=false;
             foreach(string name in new[]{"Shell_TrayWnd","Shell_SecondaryTrayWnd"}){
                 IntPtr h=IntPtr.Zero;
@@ -331,16 +317,14 @@ namespace Immersion {
                     found=true;
                     Bar bar;
                     if(!bars.TryGetValue(h,out bar) || !bar.SameWindow()){
-                        if(bar!=null)bar.RemoveGlass();
                         bars[h]=bar=new Bar(h);
                     }
-                    if(prime){bar.Prime();continue;}
-                    if(!bar.Apply(clear,mode) || !bar.Repaint())return false;
+                    if(!bar.Apply(clear,mode))return false;
                 }
             }
             foreach(var entry in new List<KeyValuePair<IntPtr,Bar>>(bars)){
                 if(entry.Value.SameWindow())continue;
-                entry.Value.RemoveGlass();bars.Remove(entry.Key);
+                bars.Remove(entry.Key);
             }
             return found || (!clear && mode==BarMode.Normal);
         }
@@ -359,7 +343,7 @@ namespace Immersion {
                             long nextScan=clock.ElapsedMilliseconds+800;
                             Cursor last=new Cursor();
                             long nextTrack=0;
-                            while(!command.Wait(mode==BarMode.Hidden?120:mode==BarMode.Auto?6:clear?35:800)){
+                            while(!command.Wait(mode==BarMode.Hidden?120:mode==BarMode.Auto?6:800)){
                                 Pump();
                                 if(mode==BarMode.Auto){
                                     Cursor p;
@@ -372,9 +356,11 @@ namespace Immersion {
                                     nextScan=clock.ElapsedMilliseconds+800;
                                     continue;
                                 }else if(mode!=BarMode.Normal){
-                                    foreach(var bar in bars.Values)bar.Track(mode);
+                                    foreach(var bar in bars.Values){
+                                        bar.Track(mode);
+                                        if(bar.LeavePending)nextTrack=0;
+                                    }
                                 }
-                                if(clear)foreach(var bar in bars.Values)if(!bar.Repaint())return 4;
                             }
                             var value=command.Result;
                             if(value==null)break;
@@ -382,7 +368,6 @@ namespace Immersion {
                             clear=value[0]=='1';mode=(BarMode)(value[1]-'0');
                             if(mode==BarMode.Normal){grid.Dispose();nativeHide=false;}
                             else if(!nativeHide){
-                                if(clear && mode==BarMode.Auto)Update(clear,mode,true);
                                 nativeHide=grid.Enable();
                             }
                             if(!Update(clear,mode)){output.WriteLine("ERROR");return 4;}

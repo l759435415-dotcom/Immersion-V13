@@ -10,9 +10,13 @@ namespace Immersion {
             if(Dock!=null){Dock.Close();return;}
             OpenBar(false);
         }
-        internal void OpenBar(bool test){
+        internal DockWindow PrepareBar(bool test){
             var w=new DockWindow(notify,test,data,changed);
             w.SetBarMode(DockMode);
+            return w;
+        }
+        internal void OpenBar(bool test,DockWindow prepared=null){
+            var w=prepared??PrepareBar(test);
             Dock=w;
             w.Closed+=delegate{Dock=null;changed();};
             w.Show();

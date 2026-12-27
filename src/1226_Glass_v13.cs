@@ -71,7 +71,7 @@ namespace Immersion {
         }
         // Downsample once, blur in a small offscreen target and cache it. Text stays sharp.
         void Backdrop(){
-            var chosen=lib.Items[index];
+            var chosen=page==0 && !detail?homeItems[index]:lib.Items[Math.Min(index,lib.Items.Count-1)];
             if(chosen.Id==0)chosen=lib.Items[0];
             if(skyId==chosen.Id)return;
             skyId=chosen.Id;

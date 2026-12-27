@@ -9,7 +9,7 @@ using System.Threading.Tasks;
 
 [assembly: AssemblyTitle("Immersion")]
 [assembly: AssemblyProduct("Immersion")]
-[assembly: AssemblyVersion("13.0.0.0")]
+[assembly: AssemblyVersion("13.0.1.0")]
 
 namespace Immersion {
     internal partial class Main {
@@ -56,7 +56,7 @@ namespace Immersion {
         public void VideoTest(string videoPath,string folder) {
             var item=lib.Import(videoPath);
             if(item==null || !item.Video)throw new Exception("expected test video");
-            index=lib.Items.IndexOf(item);Go(0);
+            Go(0);index=lib.Items.IndexOf(item);detail=true;Draw();
             var timer=new System.Windows.Threading.DispatcherTimer{Interval=TimeSpan.FromMilliseconds(250)};
             int tick=0;
             timer.Tick+=delegate{
@@ -142,7 +142,14 @@ namespace Immersion {
         }
     }
     internal static class Program {
+        internal static Task<BitmapSource> WarmWallpaper(Scene scene){
+            if(scene==null || scene.Video)return null;
+            return Task.Run(delegate{
+                try{return scene.Load(2560);}catch{return null;}
+            });
+        }
         [STAThread] public static int Main(string[] args) {
+            if(args.Length>0 && args[0]=="--install-release")return ReleaseUpdate.Install(args);
             if(args.Length==1 && args[0]=="--taskbar-session")return TaskbarSession.Run();
             uint parent;
             if(args.Length==2 && args[0]=="--taskbar-session" && uint.TryParse(args[1],out parent))
@@ -163,14 +170,12 @@ namespace Immersion {
                     var registration=test?null:Task.Run(new Func<bool>(LoginRegistration.Enabled));
                     var data=login?new Library(folder,true):null;
                     Task<BitmapSource> warm=null;
-                    if(data!=null){
-                        var scene=data.Items.FirstOrDefault(s=>s.Id>0 && s.Key==data.Login.Wallpaper);
-                        if(scene!=null)warm=Task.Run(delegate{
-                            try{return scene.Load(2560);}catch{return null;}
-                        });
-                    }
+                    if(data!=null)warm=WarmWallpaper(data.Items.FirstOrDefault(s=>s.Key==data.Login.Wallpaper));
                     var app=new Application{ShutdownMode=ShutdownMode.OnMainWindowClose};
                     var window=new Main(folder,test,login,data);
+                    // Prepare the invisible Dock while Windows verifies the login entry.
+                    // No window is shown until the current executable is authorized.
+                    if(login && data.Login.Dock)window.PrepareLoginDock();
                     bool enabled=registration!=null && registration.GetAwaiter().GetResult();
                     if(login && !enabled)return 0;
                     app.MainWindow=window;
@@ -179,6 +184,7 @@ namespace Immersion {
                         HomeShortcut.OnFirstShow(window,folder);
                     }
                     if(enabled)window.StartSession(warm);
+                    if(!test)window.Dispatcher.BeginInvoke(new Action(()=>window.CheckRelease(false)));
                     if(login)return app.Run();
                     if(test)ConfigureTest(window,app,folder,args);
                     return app.Run(window);

@@ -12,6 +12,7 @@ using System.Text;
 
 namespace Immersion {
     internal class Scene {
+        internal WorkshopItem Origin;
         public int Id;
         public string FileName, Title, Category;
         public bool Video, Starred;
@@ -50,6 +51,8 @@ namespace Immersion {
     }
 
     internal class Library {
+        internal string EngineHomeId;
+        internal readonly HashSet<string> WorkshopStars=new HashSet<string>();
         public readonly List<Scene> Items=new List<Scene>();
         public readonly List<string> Apps=new List<string>();
         public readonly string Folder;
@@ -70,6 +73,8 @@ namespace Immersion {
                 foreach(string line in File.ReadAllLines(path)) {
                     if(line.Length<2) continue;
                     string s=line.Substring(1);
+                    if(line[0]=='H' && s.Length<=20 && s.All(c=>c>='0' && c<='9'))EngineHomeId=s;
+                    if(line[0]=='W' && s.Length<=20 && s.All(c=>c>='0' && c<='9'))WorkshopStars.Add(s);
                     if(line[0]=='F') {
                         var entry=Items.FirstOrDefault(t=>t.Key==s);
                         if(entry!=null)entry.Starred=true;
@@ -104,6 +109,8 @@ namespace Immersion {
                 if(scene.Id==0)lines.Add("L"+scene.FileName);
                 if(scene.Starred)lines.Add("F"+scene.Key);
             }
+            if(!String.IsNullOrEmpty(EngineHomeId))lines.Add("H"+EngineHomeId);
+            lines.AddRange(WorkshopStars.OrderBy(id=>id).Select(id=>"W"+id));
             lines.AddRange(Apps.Select(a=>"A"+a));
 
             if(!Effects)lines.Add("-fx");

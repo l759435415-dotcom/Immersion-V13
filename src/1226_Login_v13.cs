@@ -211,14 +211,15 @@ namespace Immersion {
         internal void OpenHome(){
             if(IsVisible && !closing && preferences==null){
                 if(taskSheet!=null)DismissTaskSheet();
-                if(page!=0 || detail){index=0;Go(0);}
+                Go(0);
             }
             OpenFromTray();
         }
         internal void OpenFromTray(){
             if(closing)return;
             if(!IsVisible){
-                if(closeButton==null){BackgroundLayer();Header();if(closeButton!=null)closeButton.ToolTip="收起到系统托盘";}
+                BuildInterface();
+                if(closeButton!=null && tray!=null)closeButton.ToolTip="收起到系统托盘";
                 index=0;Go(0);Show();
             }
             if(WindowState==WindowState.Minimized)WindowState=WindowState.Normal;
@@ -246,39 +247,66 @@ namespace Immersion {
             }
             loginEnabled=enable;
         }
+        DockWindow pendingDock;
+        internal void PrepareLoginDock(){
+            tools.SetDockMode(lib.Login.Mode);
+            try{pendingDock=tools.PrepareBar(testing);}catch{pendingDock=null;}
+        }
         internal void StartSession(Task<System.Windows.Media.Imaging.BitmapSource> warm){
             loginEnabled=true;
             restoring=true;
             Dispatcher.BeginInvoke(DispatcherPriority.Loaded,new Action(()=>RestoreSession(warm)));
         }
         async Task RestoreWallpaper(Scene scene,Task<System.Windows.Media.Imaging.BitmapSource> warm){
-            if(warm!=null)await warm;
+            // Decode imported stills off the dispatcher too. A disconnected drive
+            // must not block the tray or keep the entire session in restore mode.
+            if(scene.Video){
+                var exists=Task.Run(()=>File.Exists(scene.FileName));
+                if(await Task.WhenAny(exists,Task.Delay(8500))!=exists || !await exists)return;
+            }else{
+                warm=warm??Program.WarmWallpaper(scene);
+                if(!warm.IsCompleted && await Task.WhenAny(warm,Task.Delay(8500))!=warm)return;
+                if(await warm==null)return;
+            }
             var elapsed=System.Diagnostics.Stopwatch.StartNew();
             while(elapsed.ElapsedMilliseconds<8500 && !closing && loginEnabled && applied==null){
                 if(Wallpaper.DesktopReady()){
                     Apply(scene);
                     if(applied!=null)break;
                 }
-                await Task.Delay(elapsed.ElapsedMilliseconds<600?60:250);
+                await Task.Delay(elapsed.ElapsedMilliseconds<1500?24:90);
             }
             // Scene caches its decoded bitmap weakly. Retain this one only
             // through the first attach, even if Explorer starts late.
             GC.KeepAlive(warm);
+        }
+        async Task RestoreWorkshopFile(string path){
+            var scene=await Task.Run(()=>SteamWallpaper.RestoreMedia(path));
+            if(scene!=null && !closing && loginEnabled && applied==null)await RestoreWallpaper(scene,null);
         }
         async void RestoreSession(Task<System.Windows.Media.Imaging.BitmapSource> warm){
             var state=lib.Login;
             var failed=new List<string>();
             try{
                 tools.SetDockMode(state.Mode);
-                if(state.Dock)try{tools.OpenBar(testing);}catch{failed.Add("Dock");}
+                if(state.Dock)try{tools.OpenBar(testing,pendingDock);}catch{failed.Add("Dock");}
+                pendingDock=null;
                 Task wallpaper=null;
                 if(!testing && state.Wallpaper!=null && applied==null){
                     var scene=lib.Items.FirstOrDefault(s=>s.Key==state.Wallpaper);
-                    if(scene!=null && scene.Id>0)wallpaper=RestoreWallpaper(scene,warm);
+                    if(scene!=null)wallpaper=RestoreWallpaper(scene,warm);
+                    else wallpaper=RestoreWorkshopFile(state.Wallpaper);
                 }
                 await System.Windows.Threading.Dispatcher.Yield(DispatcherPriority.Background);
                 if(closing || !loginEnabled)return;
                 AddTray();
+                // Give a pending first frame priority over widget blur and media discovery.
+                if(wallpaper!=null && !wallpaper.IsCompleted){
+                    await Task.WhenAny(wallpaper,Task.Delay(300));
+                    if(closing || !loginEnabled)return;
+                }
+                await System.Windows.Threading.Dispatcher.Yield(DispatcherPriority.Background);
+                if(closing || !loginEnabled)return;
                 if(state.Clock)try{tools.ToggleClock();}catch{failed.Add("时钟");}
                 if(state.Island)try{tools.ToggleMusic();}catch{failed.Add("灵动岛");}
                 if(wallpaper!=null){
@@ -286,37 +314,27 @@ namespace Immersion {
                     if(closing || !loginEnabled)return;
                     if(applied==null)failed.Add("壁纸");
                 }
-                bool bar=state.Clear || state.Mode!=BarMode.Normal;
-                if(!testing && (bar || state.Icons || state.Wallpaper!=null)){
+                // Legacy @clear must not reapply an accent after TranslucentTB exits.
+                bool bar=state.Mode!=BarMode.Normal;
+                if(!testing && (bar || state.Icons)){
                     for(int i=0;i<40 && FindWindow("Shell_TrayWnd",null)==IntPtr.Zero;i++){
                         await System.Threading.Tasks.Task.Delay(200);
                         if(closing || !loginEnabled)return;
                     }
                 }
-                // Show the desktop before waiting for taskbar capture or icon services.
-                if(wallpaper==null && state.Wallpaper!=null && !testing && applied==null){
-                    var scene=lib.Items.FirstOrDefault(s=>s.Key==state.Wallpaper);
-                    if(scene!=null && (scene.Id>0 || File.Exists(scene.FileName)))Apply(scene);
-                    for(int i=0;scene!=null && applied==null && i<3;i++){
-                        await System.Threading.Tasks.Task.Delay(250);
-                        if(closing || !loginEnabled)return;
-                        if(applied==null && (scene.Id>0 || File.Exists(scene.FileName)))Apply(scene);
-                    }
-                    if(applied==null)failed.Add("壁纸");
-                }
                 await System.Windows.Threading.Dispatcher.Yield(DispatcherPriority.Background);
                 if(closing || !loginEnabled)return;
-                if(bar && !taskbar.Set(state.Clear,state.Mode,testing)){
+                if(bar && !taskbar.Set(false,state.Mode,testing)){
                     await System.Threading.Tasks.Task.Delay(600);
                     if(closing || !loginEnabled)return;
-                    if(!taskbar.Set(state.Clear,state.Mode,testing))failed.Add("任务栏");
+                    if(!taskbar.Set(false,state.Mode,testing))failed.Add("任务栏");
                 }
                 tools.SetDockMode(taskbar.Mode);
                 if(state.Icons && !testing && !icons.Enable(new WindowInteropHelper(this).EnsureHandle()))failed.Add("图标隐藏");
             }catch{failed.Add("桌面组件");}
             finally{
                 restoring=false;
-                if(!closing && IsVisible)Draw();
+                if(!closing && IsVisible){if(page==0 && !detail)ResetHome();Draw();}
                 if(!closing && failed.Count!=0 && tray!=null)
                     tray.Text="沉浸 · 未恢复 "+String.Join("、",failed);
             }

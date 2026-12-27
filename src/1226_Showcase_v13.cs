@@ -9,7 +9,9 @@ using System.Windows.Media.Effects;
 namespace Immersion {
     internal partial class Main {
         // Stationary grain on the glass only. Never sample or blur the foreground UI.
-        static readonly Brush FrostGrain=Grain();
+        // Do not rasterize home/launcher artwork on the login path.
+        static Brush frostGrain,feather,tabFeather,cardFeather,padFeather;
+        static Brush FrostGrain {get{return frostGrain??(frostGrain=Grain());}}
         static Brush Grain(){
             const int size=192;
             var pixels=new byte[size*size*4];
@@ -40,10 +42,10 @@ namespace Immersion {
             wash.Freeze();diffusion[sourceId]=wash;return wash;
         }
         // One continuous opacity ramp from the milky edge to the tinted center.
-        static readonly Brush Feather=EdgeMask(596,226,16,32);
-        static readonly Brush TabFeather=EdgeMask(412,52,26,16);
-        static readonly Brush CardFeather=EdgeMask(304,158,24,31);
-        static readonly Brush PadFeather=EdgeMask(450,270,16,36);
+        static Brush Feather {get{return feather??(feather=EdgeMask(596,226,16,32));}}
+        static Brush TabFeather {get{return tabFeather??(tabFeather=EdgeMask(412,52,26,16));}}
+        static Brush CardFeather {get{return cardFeather??(cardFeather=EdgeMask(304,158,24,31));}}
+        static Brush PadFeather {get{return padFeather??(padFeather=EdgeMask(450,270,16,36));}}
         internal void FrostLaunchpad(Grid host){
             var baseLayer=UI.Box("#E224354E",32,null);
             host.Children.Add(baseLayer);
@@ -118,12 +120,34 @@ namespace Immersion {
             shell.BorderBrush=Gradient(120,"#71FAFDFF","#38D7EDFF","#4AE1EFFF","#29CEDDFE","#5EF3F9FF");
             host.Children.Add(shell);
         }
+        readonly System.Collections.Generic.List<Scene> homeItems=new System.Collections.Generic.List<Scene>();
+        Scene engineHome;
+        void RememberEngineHome(WorkshopItem item){
+            lib.EngineHomeId=item.Id;
+            engineHome=new Scene{Origin=item,Title=item.Title,FileName=item.Preview,Category=item.Type,PhotoSize="本地封面"};
+        }
+        void ResetHome(){
+            index=0;
+            homeItems.Clear();
+            var lead=applied??engineHome;
+            if(lead!=null)homeItems.Add(lead);
+            foreach(var scene in lib.Items)if(scene.Id>0 && scene!=lead)homeItems.Add(scene);
+        }
+        void AdvanceHome(){
+            var old=homeItems[index];
+            index=(index+1)%homeItems.Count;
+            var next=homeItems[index];
+            // A video and a still have different WPF elements. Replace the player at that boundary.
+            if(old.Id==0 || next.Id==0 || preview==null){Draw();return;}
+            Backdrop();refreshHome(next);
+        }
         void WarmPreview(){
-            var following=lib.Items[index+1<lib.Items.Count && lib.Items[index+1].Id>0?index+1:0];
+            var following=homeItems[(index+1)%homeItems.Count];
+            if(following.Video || following.Id==0)return;
             System.Threading.Tasks.Task.Run(delegate{try{following.QuickView();}catch{}});
         }
         void Home(){
-            Scene item=lib.Items[index];
+            Scene item=detail?lib.Items[index]:homeItems[index];
             var pageGrid=new Grid{Margin=new Thickness(44,104,44,31)};
             var layout=new Grid();
             layout.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(2.22,GridUnitType.Star)});
@@ -137,9 +161,13 @@ namespace Immersion {
             layout.Children.Add(stage);
             try{
                 bool rapid=!detail && item.Id>0;
+                if(item==engineHome && (item.FileName==null || !System.IO.File.Exists(item.FileName))){
+                    var empty=UI.T("暂无本地预览",16);empty.HorizontalAlignment=HorizontalAlignment.Center;stage.Children.Add(empty);
+                }else{
                 preview=new Player(item,lib.Effects,Notify,rapid);stage.Children.Add(preview);
                 if(paused)preview.Play(false);
                 if(IsVisible && !rapid)UI.Fade(preview);
+                }
             }catch{Notify("无法读取壁纸，请检查文件是否移动。");}
             var tag=UI.Row();
             var light=UI.Box("#8AFFD6",6,null);light.Height=light.Width=7;
@@ -149,7 +177,7 @@ namespace Immersion {
             var badge=Pane(tag,17);badge.Padding=new Thickness(13,7,13,7);badge.Background=UI.B("#7730405D");
             badge.HorizontalAlignment=HorizontalAlignment.Left;badge.VerticalAlignment=VerticalAlignment.Top;
             UI.Space(badge,18,18);stage.Children.Add(badge);
-            bool rotating=!detail && item.Id>0;
+            bool rotating=!detail;
             bool dynamic=rotating || item.Video || (item.Id>0 && lib.Effects);
             if(dynamic){
                 var pause=RoundButton(pauseIcon,"暂停或继续预览",38,15,delegate{});
@@ -172,16 +200,23 @@ namespace Immersion {
             var header=new Grid{VerticalAlignment=VerticalAlignment.Top};
             var meta=UI.Row();meta.HorizontalAlignment=HorizontalAlignment.Left;
             meta.Children.Add(Glyph("M12 1 Q13 11 23 12 Q13 13 12 23 Q11 13 1 12 Q11 11 12 1 Z",17,"#DDF5FF"));
-            var category=UI.T(item.Id>0?"内置精选":"本地壁纸",13,"#E8F3FF",true);UI.Space(category,9);meta.Children.Add(category);
+            var category=UI.T(item.Origin!=null?"Wallpaper Engine":item.Id>0?"内置精选":"本地壁纸",13,"#E8F3FF",true);UI.Space(category,9);meta.Children.Add(category);
             header.Children.Add(meta);
             var fav=RoundButton(heart,"收藏或取消收藏",38,18,delegate{});
             fav.HorizontalAlignment=HorizontalAlignment.Right;
             Action paint=delegate{
+                if(item.Origin!=null)item.Starred=lib.WorkshopStars.Contains(item.Origin.Id);
                 var icon=Glyph(heart,18,item.Starred?"#FFACCC":"#FFFFFF");
                 if(item.Starred)icon.Fill=UI.B("#FFACCC");
                 fav.Content=icon;fav.ToolTip=item.Starred?"取消收藏":"加入我的壁纸";
             };
-            fav.Click+=delegate{item.Starred=!item.Starred;Save();paint();};paint();header.Children.Add(fav);
+            fav.Click+=delegate{
+                item.Starred=!item.Starred;
+                if(item.Origin!=null){
+                    if(item.Starred)lib.WorkshopStars.Add(item.Origin.Id);else lib.WorkshopStars.Remove(item.Origin.Id);
+                }
+                Save();paint();
+            };paint();header.Children.Add(fav);
             side.Children.Add(header);
             var info=new StackPanel{VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(0,0,0,58)};
             var name=UI.T(item.Title,33,"#FFFFFF",true);
@@ -203,12 +238,20 @@ namespace Immersion {
             var next=RoundButton(rightArrow,"下一张",34,14,delegate{Move(1);});UI.Space(next,8);controls.Children.Add(next);
             var counter=UI.Row();counter.HorizontalAlignment=HorizontalAlignment.Left;
             var number=UI.T((index+1).ToString("00"),19,"#FFFFFF",true);counter.Children.Add(number);
-            var total=UI.T("  /  "+lib.Items.Count.ToString("00"),13,"#BDCEE9");UI.Space(total,2,3);counter.Children.Add(total);
+            var total=UI.T("  /  "+(detail?lib.Items.Count:homeItems.Count).ToString("00"),13,"#BDCEE9");UI.Space(total,2,3);counter.Children.Add(total);
             step.Children.Add(counter);step.Children.Add(controls);footer.Children.Add(step);
             var wording=UI.T("",14,"#182B4A",true);
             Action updateApply=delegate{wording.Text=item==applied?"停止壁纸":"设为桌面壁纸";};
             updateApply();
-            var apply=UI.Btn("",delegate{Apply(item);updateApply();},true);
+            var apply=UI.Btn("",async delegate{
+                if(item==engineHome){
+                    try{
+                        if(!await DesktopEngine.ApplyDesktop(item.Origin.EngineProject,()=>closing))Notify("请检查壁纸引擎和项目文件。");
+                    }catch(Exception){Notify("壁纸项目暂不可用。");}
+                    return;
+                }
+                Apply(item);updateApply();
+            },true);
             apply.Width=Double.NaN;apply.HorizontalAlignment=HorizontalAlignment.Stretch;apply.Height=46;
             apply.Background=Gradient(90,"#FFFFFF","#DDEBFF");UI.Space(apply,0,18);
             var caption=UI.Row();
@@ -222,7 +265,7 @@ namespace Immersion {
                 apply.Height=small?36:46;UI.Space(apply,0,small?8:18);
             };
             body.Children.Add(pageGrid);
-            if(rotating && preview!=null){
+            if(rotating){
                 var frost=(Border)pageGrid.Children[1];
                 refreshHome=delegate(Scene nextItem){
                     item=nextItem;

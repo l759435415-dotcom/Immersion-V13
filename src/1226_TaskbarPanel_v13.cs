@@ -7,12 +7,119 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
+using System.Windows.Threading;
 
 namespace Immersion {
     internal partial class Main {
         readonly TaskbarClient taskbar=new TaskbarClient();
         Grid taskSheet;
         Button clearSwitch;
+        Button storeButton;
+        TextBlock clearDetail;
+        DispatcherTimer storeTimer;
+        bool externalBackground,storeInstalled,storeBusy;
+        const string StoreProduct=TranslucentTB.Product;
+        Version localVersion,onlineVersion;
+        Button updateButton;
+        System.Threading.CancellationTokenSource storeCheck;
+        readonly System.Diagnostics.Stopwatch checkAge=new System.Diagnostics.Stopwatch();
+        void ShowVersion(){
+            bool update=storeInstalled && onlineVersion!=null && localVersion!=null && onlineVersion>localVersion;
+            updateButton.Visibility=update?Visibility.Visible:Visibility.Collapsed;
+            if(!storeInstalled || localVersion==null || storeBusy)return;
+            string status=storeCheck!=null?"检查中":onlineVersion==null?"暂未查到版本":
+                onlineVersion==localVersion?"已是最新":"本机版本";
+            clearDetail.Text="TranslucentTB "+localVersion+(update?"":" · "+status);
+            updateButton.ToolTip="前往微软商店更新至 "+onlineVersion;
+        }
+        async void CheckStoreVersion(){
+            if(testing || storeCheck!=null || !storeInstalled)return;
+            var source=new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(12));
+            var token=source.Token;
+            storeCheck=source;
+            checkAge.Restart();
+            ShowVersion();
+            Version result=null;
+            try{
+                result=await System.Threading.Tasks.Task.Run(()=>TranslucentTB.CheckStore(token));
+            }catch(Exception){/* A failed catalog request must not affect the controls. */}
+            finally{
+                if(storeCheck==source){
+                    storeCheck=null;
+                    onlineVersion=result;
+                    if(taskSheet!=null)ShowVersion();
+                }
+                source.Dispose();
+            }
+        }
+        static bool OpenStorePage(Func<string,bool> open){
+            return open("ms-windows-store://pdp/?ProductId="+StoreProduct) ||
+                open("https://apps.microsoft.com/detail/"+StoreProduct);
+        }
+        static bool OpenLink(string link){
+            try{
+                using(var p=System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(link){
+                    UseShellExecute=true,ErrorDialog=false
+                }))return true;
+            }catch(System.ComponentModel.Win32Exception){return false;}
+            catch(InvalidOperationException){return false;}
+        }
+        void VisitStore(){
+            if(testing)return;
+            bool opened=OpenStorePage(OpenLink);
+            if(clearDetail!=null && (!opened || !storeInstalled))
+                clearDetail.Text=opened?"安装后自动识别":"请搜索 TranslucentTB";
+        }
+        void ShowBackgroundOwner(bool installed,bool running,bool animate=false){
+            storeInstalled=installed;
+            externalBackground=running;
+            bool available=installed || running;
+            storeButton.Visibility=available?Visibility.Collapsed:Visibility.Visible;
+            clearSwitch.Visibility=available?Visibility.Visible:Visibility.Collapsed;
+            clearSwitch.IsEnabled=!storeBusy;
+            PaintSwitch(clearSwitch,running,animate);
+            clearDetail.Text=running?"TranslucentTB · 关闭恢复 Windows 默认":installed?
+                "TranslucentTB · 开启透明背景":"需要 TranslucentTB";
+            ShowVersion();
+        }
+        void CheckBackground(){
+            if(taskSheet==null || storeBusy || testing)return;
+            bool running=TaskbarSession.ExternalBackground;
+            var version=TranslucentTB.LocalVersion();
+            bool changed=version!=localVersion;
+            localVersion=version;
+            if(running!=externalBackground || changed)
+                ShowBackgroundOwner(localVersion!=null,running,true);
+            if(changed || checkAge.Elapsed.TotalMinutes>=5)CheckStoreVersion();
+        }
+        async void ToggleBackground(){
+            if(storeBusy || (!storeInstalled && !externalBackground))return;
+            bool target=!externalBackground;
+            if(testing){ShowBackgroundOwner(storeInstalled,target,true);return;}
+            if(TaskbarSession.ExternalBackground!=externalBackground){CheckBackground();return;}
+            storeBusy=true;
+            clearSwitch.IsEnabled=false;
+            clearDetail.Text=target?"正在启动 TranslucentTB…":"正在恢复 Windows 默认背景…";
+            try{
+                bool sent=await System.Threading.Tasks.Task.Run(delegate{
+                    return target?TranslucentTB.Start():TranslucentTB.RequestExit();
+                });
+                if(sent){
+                    for(int n=0;n<60 && TaskbarSession.ExternalBackground!=target;n++)
+                        await System.Threading.Tasks.Task.Delay(150);
+                }
+            }catch(System.Runtime.InteropServices.COMException){}
+            catch(UnauthorizedAccessException){}
+            finally{
+                storeBusy=false;
+                if(taskSheet!=null){
+                    bool running=TaskbarSession.ExternalBackground;
+                    ShowBackgroundOwner(storeInstalled,running,true);
+                    if(running!=target && clearSwitch.Visibility==Visibility.Visible)
+                        clearDetail.Text=target?"未启动，请从开始菜单打开 TranslucentTB":"未退出，请在 TranslucentTB 托盘菜单退出";
+                }
+            }
+        }
         readonly Button[] choices=new Button[3];
         readonly string[] modeLabels={"始终显示","自动隐藏","全部隐藏"};
         readonly string[] modeTips={"任务栏保持显示","鼠标触底时显示，移开后自动收起","鼠标触底也不显示，可切回「始终显示」"};
@@ -20,8 +127,8 @@ namespace Immersion {
         TranslateTransform modeSlide;
         TextBlock taskNote;
         string TaskbarSummary(){
-            if(taskbar.Mode!=BarMode.Normal)return modeLabels[(int)taskbar.Mode]+(taskbar.Clear?"  ·  透明已开启":"");
-            return taskbar.Clear?"任务栏透明已开启":"透明与隐藏设置";
+            if(!testing && TaskbarSession.ExternalBackground)return modeLabels[(int)taskbar.Mode]+"  ·  TranslucentTB";
+            return taskbar.Mode!=BarMode.Normal?modeLabels[(int)taskbar.Mode]:"透明与隐藏设置";
         }
         static Button GlassSwitch(string label,Action action){
             var toggle=UI.Btn("",action,false,54);
@@ -51,7 +158,6 @@ namespace Immersion {
             AutomationProperties.SetHelpText(toggle,on?"已开启":"已关闭");
         }
         void RefreshTaskPanel(bool animate,bool failed){
-            PaintSwitch(clearSwitch,taskbar.Clear,animate);
             int selected=(int)taskbar.Mode;
             double before=modeSlide.X;
             modeSlide.BeginAnimation(TranslateTransform.XProperty,null);
@@ -65,11 +171,11 @@ namespace Immersion {
             }
             modeDescription.Text=modeTips[selected];
             taskNote.Text=failed?"设置未生效，请检查任务栏或其他美化软件。":
-                "退出沉浸后，任务栏会恢复原状。";
+                "关闭透明开关可恢复 Windows 默认背景。";
             taskNote.Foreground=UI.B(failed?"#FFDEB3":"#DBEAFD");
         }
-        void ChangeTaskbar(bool clear,BarMode mode){
-            bool success=taskbar.Set(clear,mode,testing);
+        void ChangeTaskbar(BarMode mode){
+            bool success=taskbar.Set(false,mode,testing);
             tools.SetDockMode(taskbar.Mode);
             if(success)SaveLogin();
             RefreshTaskPanel(true,!success);
@@ -85,7 +191,7 @@ namespace Immersion {
             var row=UI.Row();
             for(int i=0;i<3;i++){
                 var choice=(BarMode)i;
-                var b=UI.Btn(modeLabels[i],delegate{ChangeTaskbar(taskbar.Clear,choice);},false,122);
+                var b=UI.Btn(modeLabels[i],delegate{ChangeTaskbar(choice);},false,122);
                 b.Height=34;b.Background=Brushes.Transparent;
                 b.MouseEnter+=delegate{b.Background=Brushes.Transparent;};
                 b.ToolTip=modeTips[i];choices[i]=b;row.Children.Add(b);
@@ -106,7 +212,28 @@ namespace Immersion {
             words.Children.Add(UI.T(title,16,"#FFFFFF",true));
             var description=UI.T(detail,12,"#D3E2F6");UI.Space(description,0,5);
             words.Children.Add(description);row.Children.Add(words);
-            if(toggle!=null){toggle.HorizontalAlignment=HorizontalAlignment.Right;row.Children.Add(toggle);}
+            if(toggle!=null){
+                toggle.HorizontalAlignment=HorizontalAlignment.Right;row.Children.Add(toggle);
+                if(toggle==clearSwitch){
+                    clearDetail=description;
+                    storeButton=UI.Btn("请到微软商店下载",VisitStore,true,144);
+                    storeButton.HorizontalAlignment=HorizontalAlignment.Right;
+                    AutomationProperties.SetName(storeButton,"请到微软商店下载 TranslucentTB");
+                    row.Children.Add(storeButton);
+                    updateButton=UI.Btn("去更新",VisitStore,true,72);
+                    updateButton.Height=30;
+                    updateButton.HorizontalAlignment=HorizontalAlignment.Right;
+                    updateButton.Margin=new Thickness(0,0,63,0);
+                    row.Children.Add(updateButton);
+                    var download=storeButton;
+                    var update=updateButton;
+                    Action fit=delegate{
+                        words.Margin=new Thickness(52,0,download.IsVisible?150:update.IsVisible?140:60,0);
+                    };
+                    storeButton.IsVisibleChanged+=delegate{fit();};
+                    updateButton.IsVisibleChanged+=delegate{fit();};
+                }
+            }
             else{modeDescription=description;words.Margin=new Thickness(52,0,0,0);}
             return row;
         }
@@ -126,11 +253,11 @@ namespace Immersion {
             head.Children.Add(UI.T("任务栏美化",21,"#FFFFFF",true));
             var close=RoundButton("M5 5 L19 19 M19 5 L5 19","关闭",31,12,DismissTaskSheet);
             close.HorizontalAlignment=HorizontalAlignment.Right;head.Children.Add(close);content.Children.Add(head);
-            clearSwitch=GlassSwitch("任务栏透明",delegate{ChangeTaskbar(!taskbar.Clear,taskbar.Mode);});
+            clearSwitch=GlassSwitch("任务栏透明 · TranslucentTB",ToggleBackground);
 
             var options=new StackPanel{Margin=new Thickness(16,1,14,1)};
             options.Children.Add(TaskRow("M3 3 H21 V21 H3 Z M3 16 H21 M8 3 L3 8 M15 3 L3 15 M21 4 L9 16",
-                "任务栏透明","透出桌面壁纸，保留应用图标",clearSwitch));
+                "任务栏透明","",clearSwitch));
             options.Children.Add(new Border{Height=1,Margin=new Thickness(51,0,5,0),Background=UI.B("#36DDEBFF")});
             options.Children.Add(TaskRow("M2 3 H22 V15 H2 Z M2 20 H8 M16 20 H22 M9 18 L12 21 L15 18",
                 "显示方式","",null));
@@ -138,6 +265,14 @@ namespace Immersion {
             var block=Pane(options,18);block.Background=UI.B("#52142643");
             block.BorderBrush=UI.B("#47D9EDFF");UI.Space(block,0,14);
             content.Children.Add(block);
+            localVersion=testing?null:TranslucentTB.LocalVersion();
+            ShowBackgroundOwner(localVersion!=null,!testing && TaskbarSession.ExternalBackground);
+            if(!testing){
+                CheckStoreVersion();
+                storeTimer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(1)};
+                storeTimer.Tick+=delegate{CheckBackground();};
+                storeTimer.Start();
+            }
             taskNote=UI.T("",12);taskNote.HorizontalAlignment=HorizontalAlignment.Center;
             UI.Space(taskNote,0,18);content.Children.Add(taskNote);
             card.Children.Add(content);taskSheet.Children.Add(card);
@@ -145,10 +280,14 @@ namespace Immersion {
             body.Effect=new BlurEffect{Radius=7,KernelType=KernelType.Gaussian,RenderingBias=RenderingBias.Performance};
             root.Children.Add(taskSheet);
             if(!testing)UI.Fade(taskSheet);
-            clearSwitch.Focus();
+            if(storeButton.Visibility==Visibility.Visible)storeButton.Focus();else clearSwitch.Focus();
         }
         void DismissTaskSheet(){
             if(taskSheet==null)return;
+            if(storeTimer!=null){storeTimer.Stop();storeTimer=null;}
+            if(storeCheck!=null){storeCheck.Cancel();storeCheck=null;}
+            checkAge.Reset();localVersion=onlineVersion=null;updateButton=null;
+            storeButton=null;clearDetail=null;
             root.Children.Remove(taskSheet);taskSheet=null;body.Effect=null;
             clearSwitch=null;taskNote=null;modeDescription=null;modeSlide=null;Array.Clear(choices,0,choices.Length);
             Draw();
@@ -161,20 +300,43 @@ namespace Immersion {
             }
             toastTimer.Stop();toast.Visibility=Visibility.Collapsed;
             Go(3);OpenTaskSheet();Snapshot(folder,"Taskbar");
+            int attempts=0;
+            bool routed=OpenStorePage(delegate(string url){
+                attempts++;
+                if(attempts==1 && url=="ms-windows-store://pdp/?ProductId=9PF4KZ2VN4W9")return false;
+                if(attempts==2 && url=="https://apps.microsoft.com/detail/9PF4KZ2VN4W9")return true;
+                throw new Exception("Unexpected store URL");
+            });
+            if(!routed || attempts!=2 || storeButton.Visibility!=Visibility.Visible ||
+                clearSwitch.Visibility!=Visibility.Collapsed)throw new Exception("Store fallback");
+            ShowBackgroundOwner(true,false);
+            if(storeButton.Visibility!=Visibility.Collapsed || clearSwitch.Visibility!=Visibility.Visible)
+                throw new Exception("Installed but stopped");
+            ShowBackgroundOwner(true,true);
+            if(!externalBackground || !clearSwitch.IsEnabled)throw new Exception("External background");
+            localVersion=new Version(2026,4,0,0);
+            onlineVersion=new Version(2026,10,0,0);
+            ShowVersion();
+            if(updateButton.Visibility!=Visibility.Visible)throw new Exception("New Store version");
+            onlineVersion=null;
+            ShowVersion();
+            if(updateButton.Visibility!=Visibility.Collapsed || clearDetail.Text.Contains("已是最新"))
+                throw new Exception("Unknown Store version");
+            ShowBackgroundOwner(true,false);
             if(taskbar.Clear || taskbar.Mode!=BarMode.Normal)throw new Exception("Expected original taskbar");
             tools.OpenBar(true);
             foreach(var mode in new[]{BarMode.Auto,BarMode.Hidden,BarMode.Normal,BarMode.Hidden,BarMode.Auto,BarMode.Normal}){
-                bool old=taskbar.Clear;
+                bool old=externalBackground;
                 choices[(int)mode].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                if(taskbar.Mode!=mode || taskbar.Clear!=old || tools.Dock.Mode!=mode)throw new Exception("Taskbar mode");
+                if(taskbar.Mode!=mode || externalBackground!=old || tools.Dock.Mode!=mode)throw new Exception("Taskbar mode");
                 clearSwitch.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                if(taskbar.Clear==old || taskbar.Mode!=mode || tools.Dock.Mode!=mode)throw new Exception("Independent transparency");
+                if(externalBackground==old || taskbar.Clear || taskbar.Mode!=mode || tools.Dock.Mode!=mode)throw new Exception("Independent transparency");
             }
             tools.Dock.Close();
-            ChangeTaskbar(false,BarMode.Auto);
+            ChangeTaskbar(BarMode.Auto);
             tools.OpenBar(true);
             if(tools.Dock.Mode!=BarMode.Auto)throw new Exception("Dock opened after mode changed");
-            ChangeTaskbar(false,BarMode.Normal);
+            ChangeTaskbar(BarMode.Normal);
             tools.Dock.Close();
             foreach(double scale in new[]{1.0,1.25,1.5,2.0}){
                 double full=1600/scale,work=full-48;
@@ -182,13 +344,6 @@ namespace Immersion {
                 if(Math.Abs(low+90-full+2)>.01 || low!=DockWindow.DockTop(BarMode.Auto,full,full,102,12) ||
                    low!=DockWindow.DockTop(BarMode.Hidden,work,full,102,12) ||
                    DockWindow.DockTop(BarMode.Normal,work,full,102,12)!=work-104)throw new Exception("Dock alignment");
-            }
-            foreach(int background in new[]{0x171717,0xdadada}){
-                int[] layer=new int[100*40];
-                for(int k=0;k<layer.Length;k++)layer[k]=background+((k%4)*0x010101);
-                for(int k=1500;k<1600;k++)layer[k]=0x1476ff;
-                if(!TaskbarSession.Foreground(layer,100,40,new int[256]) ||
-                   layer[500]!=0 || layer[1540]!=unchecked((int)0xff1476ff))throw new Exception("taskbar pixels");
             }
             var edge=new TaskbarSession.Reveal();
             var screen=new TaskbarSession.Area{Right=2560,Bottom=1600};
@@ -214,7 +369,12 @@ namespace Immersion {
                !edge.Show(BarMode.Auto,screen,bar,tip,4) ||
                !edge.Show(BarMode.Auto,screen,bar,inside,350) ||
                !edge.Show(BarMode.Auto,screen,bar,outside,600) ||
-               edge.Show(BarMode.Auto,screen,bar,outside,970) ||
+               !edge.Show(BarMode.Auto,screen,bar,outside,749) ||
+               edge.Show(BarMode.Auto,screen,bar,outside,750) ||
+               !edge.Show(BarMode.Auto,screen,bar,tip,760) ||
+               !edge.Show(BarMode.Auto,screen,bar,outside,770) ||
+               !edge.Show(BarMode.Auto,screen,bar,outside,930,true) ||
+               !edge.Show(BarMode.Auto,screen,bar,inside,970) ||
                !edge.Show(BarMode.Auto,screen,bar,tip,1000) ||
                edge.Show(BarMode.Hidden,screen,bar,tip,1050) ||
                !edge.Show(BarMode.Normal,screen,bar,outside,1100))throw new Exception("taskbar reveal");

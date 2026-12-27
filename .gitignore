@@ -6,3 +6,4 @@ ImmersionData/
 *.tmp
 __pycache__/
 .vs/
+.build-cache/

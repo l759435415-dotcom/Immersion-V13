@@ -71,7 +71,7 @@ namespace Immersion {
             Go(3);
             if(lights.Animating)throw new Exception("Effects active after leaving home");
             lib.Effects=savedFx;
-            index=11;Go(0);UpdateLayout();
+            Go(0);Move(-1);UpdateLayout();
             if(preview.ActualHeight<530 || cycle.Interval.TotalMilliseconds!=5000)throw new Exception("home size/interval");
             var log=new System.Collections.Generic.List<string>();
             var time=System.Diagnostics.Stopwatch.StartNew();
