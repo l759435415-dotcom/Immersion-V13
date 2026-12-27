@@ -9,7 +9,7 @@ using System.Threading.Tasks;
 
 [assembly: AssemblyTitle("Immersion")]
 [assembly: AssemblyProduct("Immersion")]
-[assembly: AssemblyVersion("13.0.1.0")]
+[assembly: AssemblyVersion("13.0.2.0")]
 
 namespace Immersion {
     internal partial class Main {

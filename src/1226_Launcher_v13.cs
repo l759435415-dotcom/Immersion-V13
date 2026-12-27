@@ -136,10 +136,18 @@ namespace Immersion {
                 bounds.Bottom*toDip.M22<screenBottom-2)return work.Bottom;
             return Math.Min(work.Bottom,screenBottom-h);
         }
+        internal static double DockLeft(Rect area,double width,int alignment){
+            double free=Math.Max(0,area.Width-width);
+            return area.Left+(alignment<0?0:alignment>0?free:Math.Round(free/2));
+        }
+        internal void ApplyAlignment(){
+            dragged=false;
+            if(IsLoaded){Position();Locate();}
+        }
         void Position(){
             if(test){Left=-5000;Top=-5000;return;}
             Rect work=SystemParameters.WorkArea;
-            if(!dragged)Left=work.Left+Math.Round((work.Width-ActualWidth)/2);
+            if(!dragged)Left=DockLeft(work,ActualWidth,library.DockAlign);
             else Left=Math.Max(work.Left,Math.Min(Left,work.Right-ActualWidth));
             if(!manualHeight){
                 var padding=((FrameworkElement)Content).Margin.Bottom;

@@ -143,6 +143,10 @@ namespace Immersion {
         }
         void WarmPreview(){
             var following=homeItems[(index+1)%homeItems.Count];
+            // The visual keeps its own source during crossfade. Retain only the
+            // current image and the next one instead of twelve decoded bitmaps.
+            foreach(var item in homeItems)
+                if(item!=following && item!=homeItems[index])item.ReleasePreview();
             if(following.Video || following.Id==0)return;
             System.Threading.Tasks.Task.Run(delegate{try{following.QuickView();}catch{}});
         }

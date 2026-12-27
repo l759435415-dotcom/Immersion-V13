@@ -5,7 +5,7 @@ using System.Windows.Markup;
 
 namespace Immersion {
     internal partial class Main {
-        bool ContinuousGallery {get{return page==1 && (filter=="全部" || filter=="Wallpaper Engine" || filter=="收藏");}}
+        bool ContinuousGallery {get{return page==1 && (filter=="全部" || filter=="Wallpaper Engine" || filter=="收藏" || filter=="视频");}}
 
         // Keep the standard ScrollViewer and Track for wheel, page clicks and thumb dragging.
         // Shared by the app's vertical scrollbars, including controls in popup windows.

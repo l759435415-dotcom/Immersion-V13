@@ -229,6 +229,8 @@ namespace Immersion {
             if(tray==null){Close();return;}
             if(taskSheet!=null)DismissTaskSheet();
             Hide();Clear();refreshHome=null;
+            foreach(var item in lib.Items)item.ReleasePreview();
+            foreach(var item in workshop)item.Thumb=null;
         }
         void CaptureLogin(){
             var state=lib.Login;

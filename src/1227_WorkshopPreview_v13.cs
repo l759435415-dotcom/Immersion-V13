@@ -21,6 +21,8 @@ namespace Immersion {
             internal MediaElement Video;
             internal Image Animation,Poster;
             internal Action<string> Status;
+            internal Action<bool> SoundReady;
+            internal bool HasAudio;
             internal TimeSpan Position;
             Drawing.Image gif;
             Drawing.Bitmap buffer;
@@ -30,6 +32,17 @@ namespace Immersion {
             int[] delays;
             int frame;
             long next;
+            Image backdrop;
+            bool fillGif;
+            void UpdateGifFit(){
+                Animation.Stretch=fillGif?Stretch.UniformToFill:Stretch.Uniform;
+                backdrop.Visibility=fillGif?Visibility.Hidden:Visibility.Visible;
+                Host.ToolTip=fillGif?"点击查看完整画面":"点击铺满预览框";
+            }
+            void ToggleGifFit(object sender,MouseButtonEventArgs e){
+                if(Animation==null || backdrop==null)return;
+                fillGif=!fillGif;UpdateGifFit();e.Handled=true;
+            }
             bool UseGif(){
                 if(!String.Equals(Path.GetExtension(Item.Preview),".gif",StringComparison.OrdinalIgnoreCase))return false;
                 try{
@@ -50,12 +63,24 @@ namespace Immersion {
                     buffer=new Drawing.Bitmap(w,h,Imaging.PixelFormat.Format32bppPArgb);
                     graphics=Drawing.Graphics.FromImage(buffer);
                     pixels=new WriteableBitmap(w,h,96,96,PixelFormats.Pbgra32,null);
-                    Animation=new Image{Source=pixels,Stretch=Large?Stretch.Uniform:Stretch.UniformToFill};
+                    Animation=new Image{Source=pixels,HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center,Stretch=Large?Stretch.Uniform:Stretch.UniformToFill};
+                    if(Large){
+                        // Use one decoded canvas for both layers, including partial GIF frames.
+                        backdrop=new Image{Source=pixels,HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center,Stretch=Stretch.UniformToFill,
+                            Opacity=.63,Effect=new BlurEffect{Radius=35,RenderingBias=RenderingBias.Performance},
+                            RenderTransformOrigin=new Point(.5,.5),RenderTransform=new ScaleTransform(1.1,1.1)};
+                        Host.Background=UI.B("#101829");
+                        Host.Children.Add(backdrop);
+                        Host.IsHitTestVisible=true;Host.Cursor=Cursors.Hand;
+                        Host.MouseLeftButtonUp+=ToggleGifFit;
+                        UpdateGifFit();
+                    }
                     Host.Children.Add(Animation);frame=0;next=0;
                     if(Status!=null)Status("动态封面 · GIF");
                     return true;
                 }catch(Exception){ReleaseGif();return false;}
             }
+            internal bool HasGif {get{return gif!=null;}}
             internal void Animate(long now){
                 if(gif==null || now<next)return;
                 try{
@@ -69,6 +94,11 @@ namespace Immersion {
                 }catch(Exception){ReleaseGif();if(Status!=null)Status("封面预览");}
             }
             void ReleaseGif(){
+                if(backdrop!=null){
+                    Host.MouseLeftButtonUp-=ToggleGifFit;
+                    Host.Background=null;Host.ToolTip=null;Host.Cursor=null;Host.IsHitTestVisible=false;
+                    Host.Children.Remove(backdrop);backdrop=null;
+                }
                 if(Animation!=null){Host.Children.Remove(Animation);Animation=null;}
                 if(graphics!=null){graphics.Dispose();graphics=null;}
                 if(buffer!=null){buffer.Dispose();buffer=null;}
@@ -83,12 +113,14 @@ namespace Immersion {
                 if(!Large && UseGif())return;
                 if(Item.VideoPath!=null && File.Exists(Item.VideoPath)){
                     var player=new MediaElement{LoadedBehavior=MediaState.Manual,UnloadedBehavior=MediaState.Close,
-                        Stretch=Large?Stretch.Uniform:Stretch.UniformToFill,Volume=0,IsMuted=true,Opacity=0};
+                        HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center,Stretch=Large?Stretch.Uniform:Stretch.UniformToFill,Volume=0,IsMuted=true,Opacity=0};
                     Video=player;
                     player.MediaOpened+=delegate{
                         if(Video!=player)return;
                         if(Position>TimeSpan.Zero)player.Position=Position;
-                        player.Opacity=1;if(Status!=null)Status("原视频 · 静音循环");
+                        player.Opacity=1;
+                        if(SoundReady!=null)SoundReady(player.HasAudio);
+                        else if(Status!=null)Status("原视频 · 静音循环");
                     };
                     player.MediaEnded+=delegate{
                         if(Video==player){player.Position=TimeSpan.Zero;player.Play();}
@@ -102,13 +134,17 @@ namespace Immersion {
                     try{player.Source=new Uri(Item.VideoPath);player.Play();return;}
                     catch(Exception){StopVideo();}
                 }
-                if(Large && UseGif())return;
+                if(Large && Item.ImagePath==null && UseGif())return;
                 if(Status!=null && Item.Local==null)
                     Status(Item.ImagePath!=null?"本地原图":Item.Preview!=null || Item.Thumb!=null?"本地封面":"暂无本地预览");
             }
             void StopVideo(){
                 var video=Video;Video=null;
-                if(video!=null){Position=video.Position;video.Close();Host.Children.Remove(video);}
+                if(video!=null){
+                    video.IsMuted=true;
+                    Position=video.Position;video.Close();Host.Children.Remove(video);
+                    if(SoundReady!=null)SoundReady(false);
+                }
             }
             public void Dispose(){
                 Active=false;StopVideo();ReleaseGif();
@@ -119,6 +155,7 @@ namespace Immersion {
         ScrollViewer workshopViewport;
         MotionTile fullTile;
         readonly List<MotionTile> tiles=new List<MotionTile>();
+        readonly List<MotionTile> animatedTiles=new List<MotionTile>();
         DispatcherTimer motionClock;
         long nextVisibility;
         static long NowMs(){return System.Diagnostics.Stopwatch.GetTimestamp()/(System.Diagnostics.Stopwatch.Frequency/1000);}
@@ -143,11 +180,20 @@ namespace Immersion {
                 var clip=new Rect(0,0,ActualWidth,ActualHeight);
                 if(workshopOverlay==null && workshopViewport!=null && workshopViewport.IsLoaded)
                     clip=new Rect(workshopViewport.TranslatePoint(new Point(),this),workshopViewport.RenderSize);
+                animatedTiles.Clear();
                 if(fullTile!=null)UpdateTile(fullTile,visible,clip);
-                else foreach(var tile in tiles)UpdateTile(tile,visible,clip);
+                else foreach(var tile in tiles){
+                    UpdateTile(tile,visible,clip);
+                    if(tile.HasGif)animatedTiles.Add(tile);
+                }
             }
+            if(WindowState==WindowState.Minimized){motionClock.Stop();return;}
+            if(!motionClock.IsEnabled)motionClock.Start();
             if(fullTile!=null)fullTile.Animate(now);
-            else foreach(var tile in tiles)tile.Animate(now);
+            else foreach(var tile in animatedTiles)tile.Animate(now);
+            // MP4s use their own clock. Only GIF frames need a fast dispatcher tick.
+            var interval=TimeSpan.FromMilliseconds((fullTile!=null?fullTile.HasGif:animatedTiles.Count!=0)?33:125);
+            if(motionClock.Interval!=interval)motionClock.Interval=interval;
         }
         void UpdateTile(MotionTile tile,bool visible,Rect clip){
             bool valid=visible && tile.Host.IsLoaded && tile.Host.IsVisible && tile.Item.Rating==VisibleRating;
@@ -169,7 +215,7 @@ namespace Immersion {
             if(workshopViewport!=null)workshopViewport.ScrollChanged-=WorkshopScroll;
             workshopViewport=null;
             foreach(var tile in tiles)tile.Dispose();
-            tiles.Clear();
+            tiles.Clear();animatedTiles.Clear();
             if(workshopOverlay!=null)DismissWorkshop();
         }
         void DismissWorkshop(){
@@ -182,38 +228,93 @@ namespace Immersion {
             root.Children.Remove(workshopOverlay);workshopOverlay=null;
             top.Effect=body.Effect=null;top.IsEnabled=body.IsEnabled=true;AllowDrop=true;
             nextVisibility=0;
-            if(favoritesChanged && workshopViewport!=null && !closing){
-                double offset=workshopViewport.VerticalOffset;
-                favoritesChanged=false;Draw();
-                if(workshopViewport!=null)workshopViewport.ScrollToVerticalOffset(offset);
-            }
-            favoritesChanged=false;
             if(workshopDirty && workshopViewport!=null)QueueWorkshopRefresh();
+            if(motionRedraw)Dispatcher.BeginInvoke(new Action(RefreshMotionList));
         }
-        bool favoritesChanged;
-        void LocalPreview(Scene local){
-            WorkshopPreview(new WorkshopItem{Local=local,Title=local.Title,Type=local.Category,
-                VideoPath=local.Video?local.FileName:null,Rating=WorkshopRating.Everyone});
+        static WorkshopItem LocalItem(Scene local){
+            return new WorkshopItem{Local=local,Title=local.Title,Type=local.Category,
+                VideoPath=local.Video?local.FileName:null,Rating=WorkshopRating.Everyone};
         }
-        Button FavoriteButton(WorkshopItem item){
-            var button=RoundButton(heart,"收藏",34,17,delegate{});
+        void LocalPreview(Scene local){WorkshopPreview(LocalItem(local));}
+        void SetFavorite(WorkshopItem item,bool on){
+            if(item.Local!=null)item.Local.Starred=on;
+            else if(on)lib.WorkshopStars.Add(item.Id);
+            else lib.WorkshopStars.Remove(item.Id);
+        }
+        Button FavoriteButton(WorkshopItem item,TextBlock status){
+            var overlay=workshopOverlay;
+            bool on=item.Local!=null?item.Local.Starred:lib.WorkshopStars.Contains(item.Id);
+            var label=on?"取消收藏":"加入收藏";
+            var button=RoundButton(heart,label,34,17,delegate{
+                if(closing || workshopOverlay!=overlay)return;
+                bool addLocal=!on && item.Local!=null && !lib.Items.Contains(item.Local);
+                if(addLocal)lib.Items.Add(item.Local);
+                SetFavorite(item,!on);
+                if(!Save()){
+                    SetFavorite(item,on);
+                    if(addLocal)lib.Items.Remove(item.Local);
+                    if(fullTile!=null)fullTile.Status=null;
+                    status.Text="收藏未保存，请检查文件夹写入权限后重试";
+                    return;
+                }
+                double offset=workshopViewport==null?0:workshopViewport.VerticalOffset;
+                DismissWorkshop();
+                Draw();
+                if(workshopViewport!=null)workshopViewport.ScrollToVerticalOffset(offset);
+            });
             UI.Space(button,0,0,10);
-            Func<bool> starred=()=>item.Local!=null?item.Local.Starred:lib.WorkshopStars.Contains(item.Id);
+            var icon=Glyph(heart,18,on?"#FFACCC":"#FFFFFF");
+            if(on)icon.Fill=UI.B("#FFACCC");
+            button.Content=icon;
+            System.Windows.Automation.AutomationProperties.SetName(button,label);
+            return button;
+        }
+        // The list and homepage are always silent. A large preview takes priority
+        // over the desktop until it closes, stops or is minimized.
+        void SyncWorkshopSound(){
+            var tile=fullTile;
+            bool previewing=tile!=null && tile.HasAudio && tile.Video!=null;
+            if(desktop!=null){
+                bool enable=!previewing && applied!=null && applied.Video && applied.Origin!=null &&
+                            !lib.MutedWorkshop.Contains(applied.Origin.Id);
+                desktop.SetSound(enable);
+            }
+            if(previewing){
+                tile.Video.Volume=.5;
+                tile.Video.IsMuted=lib.MutedWorkshop.Contains(tile.Item.Id);
+            }
+        }
+        void AddSoundControl(DockPanel header,TextBlock status,MotionTile tile){
+            var id=tile.Item.Id;
+            var button=RoundButton(heart,"壁纸原声",34,17,delegate{});
+            UI.Space(button,0,0,10);
+            DockPanel.SetDock(button,Dock.Right);
+            header.Children.Insert(2,button);
             Action paint=delegate{
-                bool on=starred();
-                var icon=Glyph(heart,18,on?"#FFACCC":"#FFFFFF");
-                if(on)icon.Fill=UI.B("#FFACCC");
-                button.Content=icon;button.ToolTip=on?"取消收藏":"加入收藏";
-                System.Windows.Automation.AutomationProperties.SetName(button,(string)button.ToolTip);
+                bool muted=lib.MutedWorkshop.Contains(id);
+                string tip=!tile.HasAudio?"未检测到音轨":muted?"开启壁纸原声":"静音";
+                string path="M2 9 L6 9 L11 4 L11 20 L6 15 L2 15 Z M15 8 Q19 12 15 16 M18 5 Q25 12 18 19";
+                if(muted || !tile.HasAudio)path+=" M2 2 L22 22";
+                button.Content=Glyph(path,18);
+                button.IsEnabled=tile.HasAudio;
+                button.Opacity=tile.HasAudio?1:.48;
+                button.ToolTip=tip;
+                ToolTipService.SetShowOnDisabled(button,true);
+                System.Windows.Automation.AutomationProperties.SetName(button,tip);
+                if(tile.HasAudio)status.Text=muted?"原视频 · 已静音":"原视频 · 原声";
+                else if(tile.Video!=null)status.Text="原视频 · 无音轨";
+            };
+            tile.SoundReady=delegate(bool available){
+                if(fullTile!=tile)return;
+                tile.HasAudio=available;
+                SyncWorkshopSound();paint();
             };
             button.Click+=delegate{
-                bool on=!starred();
-                if(item.Local!=null)item.Local.Starred=on;
-                else if(on)lib.WorkshopStars.Add(item.Id);
-                else lib.WorkshopStars.Remove(item.Id);
-                Save();paint();favoritesChanged=true;
+                if(fullTile!=tile || !tile.HasAudio)return;
+                if(!lib.MutedWorkshop.Remove(id))lib.MutedWorkshop.Add(id);
+                SyncWorkshopSound();paint();Save();
             };
-            paint();return button;
+            paint();
         }
         void WorkshopPreview(WorkshopItem item){
             if(page!=1 || item.Rating!=VisibleRating || (item.Local==null && !workshop.Contains(item)) || workshopOverlay!=null)return;
@@ -235,7 +336,7 @@ namespace Immersion {
             var close=RoundButton("M5 5 L19 19 M19 5 L5 19","关闭预览",34,13,DismissWorkshop);
             DockPanel.SetDock(close,Dock.Right);header.Children.Add(close);
             var status=UI.T(item.Info,12,"#D4EAFF");
-            var favorite=FavoriteButton(item);
+            var favorite=FavoriteButton(item,status);
             DockPanel.SetDock(favorite,Dock.Right);header.Children.Add(favorite);
             var applyButton=WorkshopAction(item,status);
             DockPanel.SetDock(applyButton,Dock.Right);header.Children.Add(applyButton);UI.Space(status,14,0,18);
@@ -251,6 +352,7 @@ namespace Immersion {
             else if(item.Preview!=null)LoadWorkshopImage(item,image,1050);
             AttachLive(item,area,true);
             fullTile.Position=resume;fullTile.Status=delegate(string message){status.Text=message;};
+            if(item.Local==null && item.VideoPath!=null)AddSoundControl(header,status,fullTile);
             layout.Children.Add(area);glass.Children.Add(layout);workshopOverlay.Children.Add(glass);
             root.Children.Add(workshopOverlay);
             KeyboardNavigation.SetTabNavigation(workshopOverlay,KeyboardNavigationMode.Cycle);

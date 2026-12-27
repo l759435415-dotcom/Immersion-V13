@@ -209,7 +209,7 @@ namespace Immersion {
         }
         WorkshopRating workshopRating=WorkshopRating.Everyone;
         WorkshopRating VisibleRating {
-            get{return filter=="Wallpaper Engine" || filter=="收藏"?workshopRating:WorkshopRating.Everyone;}
+            get{return filter=="Wallpaper Engine" || filter=="收藏" || filter=="视频"?workshopRating:WorkshopRating.Everyone;}
         }
         void ResetWorkshopRating(){
             SetRatingMenu(false);
@@ -227,7 +227,8 @@ namespace Immersion {
             workshopBusy=false;workshopScanned=false;workshopFailed=false;ResetWorkshopRating();
         }
         async void RefreshWorkshop(){
-            if(testing || closing || page!=1 || workshopBusy || workshopOverlay!=null || DateTime.UtcNow<workshopDue)return;
+            if(testing || closing || page!=1 || filter==MotionBgsName || workshopBusy || workshopOverlay!=null ||
+               !IsVisible || WindowState==WindowState.Minimized || DateTime.UtcNow<workshopDue)return;
             var source=new CancellationTokenSource();
             var token=source.Token;
             workshopCancel=source;workshopBusy=true;
@@ -258,7 +259,7 @@ namespace Immersion {
                     return items;
                 });
                 if(token.IsCancellationRequested || closing || page!=1)return;
-                if(workshopOverlay!=null){workshopDirty=true;return;}
+                if(workshopOverlay!=null || filter==MotionBgsName || !IsVisible || WindowState==WindowState.Minimized){workshopDirty=true;return;}
                 FetchRatings(result);
                 bool changed=workshopFailed || !workshopScanned || workshop.Count!=result.Count || !workshop.Zip(result,(a,b)=>
                     a.Id==b.Id && a.Rating==b.Rating && a.Stamp==b.Stamp && a.Title==b.Title &&
@@ -289,14 +290,59 @@ namespace Immersion {
                 source.Dispose();
             }
         }
-        void WorkshopToolbar(Grid section,Panel filters){
+        const string MotionBgsName="MotionBGs";
+        const string MotionBgsUrl="https://motionbgs.com/";
+        void AddMotionBgsTab(Panel filters){
+            var tab=UI.Btn(MotionBgsName,delegate{
+                if(filter==MotionBgsName)return;
+                ResetWorkshopRating();filter=MotionBgsName;Draw();
+                if(motionFolder!=null)ScanMotionDownloads();
+            },filter==MotionBgsName,116);
+            tab.Height=30;UI.Space(tab,8,0,0,12);
+            System.Windows.Automation.AutomationProperties.SetName(tab,MotionBgsName);
+            filters.Children.Add(tab);
+        }
+        void MotionBgsPage(Grid section,bool empty){
+            var visit=UI.Btn("",delegate{
+                BeginMotionVisit();
+                if(!OpenLink(MotionBgsUrl))Notify("无法打开浏览器，请访问 "+MotionBgsUrl);
+            },false,108);
+            visit.Height=34;visit.HorizontalAlignment=HorizontalAlignment.Right;
+            UI.Space(visit,0,0,10,12);
+            var row=UI.Row();
+            row.Children.Add(UI.T("打开官网",13,"#C9F8F1",true));
+            var arrow=Glyph("M4 16 L16 4 M5 4 H16 V15",12,"#C9F8F1");
+            UI.Space(arrow,7);row.Children.Add(arrow);
+            visit.Content=row;visit.ToolTip=MotionBgsUrl;
+            System.Windows.Automation.AutomationProperties.SetName(visit,"打开 MotionBGs 官网");
+            section.Children.Add(visit);
+
+            if(!empty)return;
+            var glass=WidgetGlass(408,218,28,false);
+            glass.IsHitTestVisible=false;
+            glass.Width=408;glass.Height=218;glass.HorizontalAlignment=HorizontalAlignment.Center;
+            glass.VerticalAlignment=VerticalAlignment.Center;Grid.SetRow(glass,1);
+            var content=new StackPanel{VerticalAlignment=VerticalAlignment.Center,HorizontalAlignment=HorizontalAlignment.Center};
+            var mark=Pane(Glyph("M3 8 C9 1 15 15 21 8 M3 14 C9 7 15 21 21 14 M3 20 C9 13 15 27 21 20",30,"#D8F9FF",2.2),17,0,1);
+            mark.Width=54;mark.Height=54;content.Children.Add(mark);
+            var title=UI.T(MotionBgsName,24,"#FFFFFF",true);
+            UI.Space(title,0,10,0,4);title.HorizontalAlignment=HorizontalAlignment.Center;content.Children.Add(title);
+            var address=UI.T("motionbgs.com",13,"#C0EDF9");
+            address.HorizontalAlignment=HorizontalAlignment.Center;content.Children.Add(address);
+            string message=!motionReady?"正在检查下载目录…":motionUnavailable?"无法读取 Windows 下载目录":
+                search.Text.Trim().Length>0?"没有匹配的壁纸":"官网下载完成后自动移入 MotionBGs 文件夹";
+            var hint=UI.T(message,13,"#EDF5FF");
+            hint.HorizontalAlignment=HorizontalAlignment.Center;
+            UI.Space(hint,0,18);content.Children.Add(hint);
+            glass.Children.Add(content);section.Children.Add(glass);
+        }
+        void WorkshopToolbar(Grid section){
             if(workshopTimer==null && !testing){
                 workshopTimer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(1)};
                 workshopTimer.Tick+=delegate{if(IsVisible && WindowState!=WindowState.Minimized)RefreshWorkshop();};
                 workshopTimer.Start();
                 RefreshWorkshop();
             }
-            AddRatingTab(filters,"Wallpaper Engine",178);
             AddSteamEntry(section);
             if(workshopTab==null){SetRatingMenu(false);return;}
 
@@ -354,9 +400,17 @@ namespace Immersion {
             if(workshopTab!=null)workshopTab.ToolTip=ratingOpen?"收起分级":"展开壁纸分级";
             nextVisibility=0;
         }
+        bool InWorkshopGroup(WorkshopItem item,WorkshopRating rating){
+            if(item.Rating!=rating)return false;
+            if(filter=="视频")return item.Type=="视频";
+            if(filter=="收藏")return lib.WorkshopStars.Contains(item.Id);
+            if(filter=="图片")return item.ImagePath!=null;
+            return true;
+        }
         void AddRating(Panel row,WorkshopRating rating,string title,string tip){
 
-            int count=workshop.Count(i=>i.Rating==rating && (filter!="收藏" || lib.WorkshopStars.Contains(i.Id)));
+            int count=workshop.Count(i=>InWorkshopGroup(i,rating));
+            if(filter=="视频" && rating==WorkshopRating.Everyone)count+=lib.Items.Count(i=>i.Video)+ExtraMotionCount();
             if(filter=="收藏" && rating==WorkshopRating.Everyone)count+=lib.Items.Count(i=>i.Starred);
             string text=title+"  "+count;
             bool active=workshopRating==rating;
@@ -378,30 +432,33 @@ namespace Immersion {
             row.Children.Add(option);
         }
 
+        Button AddGalleryCard(Panel cards,double width,WorkshopItem item,string caption=null){
+            var grid=new Grid{Width=width,Height=width*.5625,Background=UI.B("#22324D")};
+            UI.Round(grid,14);
+            var pic=new Image{Source=item.Thumb,HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center,Stretch=Stretch.UniformToFill};
+            grid.Children.Add(pic);
+            AttachLive(item,grid,false,item.Local==null && ContinuousGallery?pic:null);
+            if(!ContinuousGallery && item.Thumb==null && item.Preview!=null)LoadWorkshopImage(item,pic,400);
+            grid.Children.Add(new Border{Background=UI.Shade()});
+            var words=new StackPanel{VerticalAlignment=VerticalAlignment.Bottom,Margin=new Thickness(15,0,12,13)};
+            words.Children.Add(UI.T(item.Title,15,"#FFFFFF",true));
+            words.Children.Add(UI.T(caption??item.Info,11,"#CEE8FF"));
+            grid.Children.Add(words);
+            if(item.Local!=null?item.Local.Starred:lib.WorkshopStars.Contains(item.Id)){
+                var badge=UI.T("♥",20,"#FFC0D5");badge.HorizontalAlignment=HorizontalAlignment.Right;
+                badge.VerticalAlignment=VerticalAlignment.Top;UI.Space(badge,0,8,12);grid.Children.Add(badge);
+            }
+            var b=UI.Btn("",delegate{WorkshopPreview(item);},false,width);b.Tag=item;
+            b.Content=grid;b.Height=grid.Height;b.ToolTip=item.Local==null?item.Title+"\nWallpaper Engine · "+item.Id:item.Title;
+            System.Windows.Automation.AutomationProperties.SetName(b,item.Title+" "+item.Info);
+            UI.Space(b,9,8,9,12);Hover(b);cards.Children.Add(b);
+            return b;
+        }
         void WorkshopCards(Panel cards,double width){
-            var matches=workshop.Where(i=>i.Rating==VisibleRating && (filter!="收藏" || lib.WorkshopStars.Contains(i.Id)) && (filter!="视频" || i.Type=="视频") && (filter!="图片" || i.ImagePath!=null) &&
+            var matches=workshop.Where(i=>InWorkshopGroup(i,VisibleRating) &&
                 Matches(i.Title+" "+i.Id+" Wallpaper Engine "+i.Info)).ToList();
             foreach(var entry in ContinuousGallery?matches:matches.Take(workshopLimit)){
-                var item=entry;
-                var grid=new Grid{Width=width,Height=width*.5625,Background=UI.B("#22324D")};
-                UI.Round(grid,14);
-                var pic=new Image{Source=item.Thumb,Stretch=Stretch.UniformToFill};
-                grid.Children.Add(pic);
-                AttachLive(item,grid,false,ContinuousGallery?pic:null);
-                if(!ContinuousGallery && item.Thumb==null && item.Preview!=null)LoadWorkshopImage(item,pic,400);
-                grid.Children.Add(new Border{Background=UI.Shade()});
-                var words=new StackPanel{VerticalAlignment=VerticalAlignment.Bottom,Margin=new Thickness(15,0,12,13)};
-                words.Children.Add(UI.T(item.Title,15,"#FFFFFF",true));
-                words.Children.Add(UI.T(item.Info,11,"#CEE8FF"));
-                grid.Children.Add(words);
-                if(lib.WorkshopStars.Contains(item.Id)){
-                    var badge=UI.T("♥",20,"#FFC0D5");badge.HorizontalAlignment=HorizontalAlignment.Right;
-                    badge.VerticalAlignment=VerticalAlignment.Top;UI.Space(badge,0,8,12);grid.Children.Add(badge);
-                }
-                var b=UI.Btn("",delegate{WorkshopPreview(item);},false,width);b.Tag=item;
-                b.Content=grid;b.Height=grid.Height;b.ToolTip=item.Title+"\nWallpaper Engine · "+item.Id;
-                System.Windows.Automation.AutomationProperties.SetName(b,item.Title+" "+item.Info);
-                UI.Space(b,9,8,9,12);Hover(b);cards.Children.Add(b);
+                AddGalleryCard(cards,width,entry);
             }
             if(!ContinuousGallery && matches.Count>workshopLimit){
                 var more=UI.Btn("再显示 36 张",delegate{workshopLimit+=36;Draw();},false,width);

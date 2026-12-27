@@ -9,6 +9,7 @@ using System.Windows.Media.Imaging;
 
 using System.Collections.Generic;
 using System.Text;
+using System.Threading.Tasks;
 
 namespace Immersion {
     internal class Scene {
@@ -17,11 +18,17 @@ namespace Immersion {
         public string FileName, Title, Category;
         public bool Video, Starred;
         BitmapSource thumb;
-        volatile BitmapSource showcase;
+        BitmapSource showcase;
         WeakReference<BitmapSource> fullImage;
         internal BitmapSource QuickView(){
-            if(showcase==null)showcase=Load(1440);
-            return showcase;
+            lock(this){
+                if(showcase==null)showcase=Load(1440);
+                return showcase;
+            }
+        }
+        internal void ReleasePreview(){
+            System.Threading.Interlocked.Exchange(ref showcase,null);
+            thumb=null;
         }
         public string Key { get { return Id>0 ? "@"+Id : FileName; } }
         internal string Credit,PhotoSize;
@@ -53,10 +60,12 @@ namespace Immersion {
     internal class Library {
         internal string EngineHomeId;
         internal readonly HashSet<string> WorkshopStars=new HashSet<string>();
+        internal readonly HashSet<string> MutedWorkshop=new HashSet<string>();
         public readonly List<Scene> Items=new List<Scene>();
         public readonly List<string> Apps=new List<string>();
         public readonly string Folder;
         public bool Effects=true;
+        internal int DockAlign; // -1 left, 0 center, 1 right
         public string Warning;
         internal readonly LoginState Login=new LoginState();
         public Library(string folder,bool background=false) {
@@ -75,6 +84,7 @@ namespace Immersion {
                     string s=line.Substring(1);
                     if(line[0]=='H' && s.Length<=20 && s.All(c=>c>='0' && c<='9'))EngineHomeId=s;
                     if(line[0]=='W' && s.Length<=20 && s.All(c=>c>='0' && c<='9'))WorkshopStars.Add(s);
+                    if(line[0]=='M' && s.Length<=20 && s.All(c=>c>='0' && c<='9'))MutedWorkshop.Add(s);
                     if(line[0]=='F') {
                         var entry=Items.FirstOrDefault(t=>t.Key==s);
                         if(entry!=null)entry.Starred=true;
@@ -85,6 +95,8 @@ namespace Immersion {
                        !Apps.Contains(s,StringComparer.OrdinalIgnoreCase)) Apps.Add(s);
 
                     if(line=="-fx") Effects=false;
+                    if(line=="dock-left")DockAlign=-1;
+                    if(line=="dock-right")DockAlign=1;
                 }
             } catch(Exception) {Warning="有些本地项目读取失败，请检查文件路径。";}
         }
@@ -111,9 +123,11 @@ namespace Immersion {
             }
             if(!String.IsNullOrEmpty(EngineHomeId))lines.Add("H"+EngineHomeId);
             lines.AddRange(WorkshopStars.OrderBy(id=>id).Select(id=>"W"+id));
+            lines.AddRange(MutedWorkshop.OrderBy(id=>id).Select(id=>"M"+id));
             lines.AddRange(Apps.Select(a=>"A"+a));
 
             if(!Effects)lines.Add("-fx");
+            if(DockAlign!=0)lines.Add(DockAlign<0?"dock-left":"dock-right");
             Login.Write(lines);
             Directory.CreateDirectory(Folder);
             string file=Path.Combine(Folder,"library.txt");
@@ -225,23 +239,58 @@ namespace Immersion {
 
     internal class Player : Grid, IDisposable {
         MediaElement video;
+        readonly TaskCompletionSource<bool> videoReady;
+        internal Task<bool> VideoReady {get{return videoReady==null?Task.FromResult(true):videoReady.Task;}}
         public int Loops { get; private set; }
         Fireflies lights;
         readonly bool supportsLights;
         bool stopped,playing=true;
-        public Player(Scene scene,bool effects,Action<string> error,bool quick=false) {
+        readonly bool desktopVideo;
+        // Compute the crop from the final desktop viewport, not from the decoder's
+        // initial size or the thumbnail. WPF uses logical units for both axes.
+        internal static Rect CenterCover(Size viewport,double width,double height){
+            if(width<=0 || height<=0 || viewport.Width<=0 || viewport.Height<=0)
+                return new Rect(viewport);
+            double factor=Math.Max(viewport.Width/width,viewport.Height/height);
+            double w=width*factor,h=height*factor;
+            return new Rect((viewport.Width-w)/2,(viewport.Height-h)/2,w,h);
+        }
+        protected override Size MeasureOverride(Size available){
+            if(!desktopVideo || video==null || stopped ||
+               Double.IsInfinity(available.Width) || Double.IsInfinity(available.Height))
+                return base.MeasureOverride(available);
+            video.Measure(CenterCover(available,video.NaturalVideoWidth,video.NaturalVideoHeight).Size);
+            return available;
+        }
+        protected override Size ArrangeOverride(Size finalSize){
+            if(!desktopVideo || video==null || stopped)return base.ArrangeOverride(finalSize);
+            video.Arrange(CenterCover(finalSize,video.NaturalVideoWidth,video.NaturalVideoHeight));
+            return finalSize;
+        }
+        public Player(Scene scene,bool effects,Action<string> error,bool quick=false,bool desktop=false) {
+            desktopVideo=desktop && scene.Video;
             ClipToBounds=true;
             Background=Brushes.Black;
             if(scene.Video) {
                 video=new MediaElement{LoadedBehavior=MediaState.Manual,UnloadedBehavior=MediaState.Close,
-                    Stretch=Stretch.UniformToFill,IsMuted=true};
+                    HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center,Stretch=Stretch.UniformToFill,IsMuted=true};
+                videoReady=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                if(desktopVideo){
+                    video.HorizontalAlignment=HorizontalAlignment.Stretch;
+                    video.VerticalAlignment=VerticalAlignment.Stretch;
+                    video.Stretch=Stretch.Fill;
+                }
+                video.MediaOpened+=delegate{
+                    if(desktopVideo && !stopped){InvalidateMeasure();InvalidateArrange();}
+                    videoReady.TrySetResult(true);
+                };
                 video.MediaEnded+=delegate {if(!stopped){Loops++;video.Position=TimeSpan.Zero;video.Play();}};
-                video.MediaFailed+=delegate {if(!stopped)error("视频解码失败，请换用 H.264 编码的 MP4。");};
+                video.MediaFailed+=delegate {videoReady.TrySetResult(false);if(!stopped)error("视频解码失败，请换用 H.264 编码的 MP4。");};
                 Children.Add(video);
                 video.Source=new Uri(scene.FileName);
                 video.Play();
             } else {
-                var photo=new Image{Source=quick?scene.QuickView():scene.Load(2560),Stretch=Stretch.UniformToFill};
+                var photo=new Image{Source=quick?scene.QuickView():scene.Load(2560),HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center,Stretch=Stretch.UniformToFill};
                 Children.Add(photo);
                 
                 supportsLights=scene.Id>0;
@@ -258,9 +307,12 @@ namespace Immersion {
             lights.Visibility=enabled?Visibility.Visible:Visibility.Collapsed;
             lights.Play(enabled && playing);
         }
+        internal void SetSound(bool enabled){
+            if(video!=null && !stopped)video.IsMuted=!enabled;
+        }
         internal void Crossfade(Scene scene){
             var old=(Image)Children[0];
-            var photo=new Image{Source=scene.QuickView(),Stretch=Stretch.UniformToFill};
+            var photo=new Image{Source=scene.QuickView(),HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center,Stretch=Stretch.UniformToFill};
             Children.Insert(1,photo);
             var fade=new System.Windows.Media.Animation.DoubleAnimation(0,1,TimeSpan.FromMilliseconds(185));
             fade.Completed+=delegate{if(!stopped)Children.Remove(old);};
@@ -274,7 +326,7 @@ namespace Immersion {
         public void Dispose() {
             stopped=true;
             Play(false);
-            if(video!=null)video.Close();
+            if(video!=null){videoReady.TrySetResult(false);video.Close();}
             Children.Clear();
         }
     }

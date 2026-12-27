@@ -97,15 +97,20 @@ namespace Immersion {
                 if(scene!=null){
                     Apply(scene);
                     if(applied!=scene)throw new InvalidOperationException();
-                    button.Content="停止壁纸";
+                    if(scene.Video){
+                        button.Content="正在应用…";
+                        if(!await desktop.VideoReady || applied!=scene)throw new InvalidOperationException();
+                    }
                 }else if(item.EngineProject!=null){
                     button.Content="正在应用…";
                     bool sent=await DesktopEngine.ApplyDesktop(item.EngineProject,()=>closing || workshopOverlay!=overlay);
                     if(!sent)throw new InvalidOperationException();
                     if(!closing && workshopOverlay==overlay){
-                        StopWallpaper();RememberEngineHome(item);Save();DismissWorkshop();
+                        StopWallpaper();RememberEngineHome(item);Save();
                     }
                 }else throw new InvalidOperationException();
+                // A slow video or engine response must never close a newer preview.
+                if(!closing && workshopOverlay==overlay)DismissWorkshop();
             }catch(Exception){
                 if(workshopOverlay==overlay){
                     button.Content="设为桌面壁纸";

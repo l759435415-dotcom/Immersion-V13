@@ -31,6 +31,7 @@ namespace Immersion {
         HwndSource surface;
         bool closed;
         Player player;
+        internal System.Threading.Tasks.Task<bool> VideoReady {get{return player.VideoReady;}}
         public Wallpaper(Scene scene,bool fx,Action<string> fail){
             report=fail;
             orderChanged=OnDesktopOrder;
@@ -48,6 +49,9 @@ namespace Immersion {
                 report("桌面环境已改变，请重新设置壁纸。");
             }
         }
+        internal void SetSound(bool enabled){
+            if(!closed)player.SetSound(enabled);
+        }
         internal void SetEffects(bool enabled){
             if(!closed)player.SetEffects(enabled);
         }
@@ -55,7 +59,7 @@ namespace Immersion {
             Player next=null;
             next=new Player(scene,fx,msg=>root.Dispatcher.BeginInvoke(new Action(delegate{
                 if(!closed && player==next)report(msg);
-            })));
+            })),desktop:true);
             var old=player;
             root.Child=next;player=next;
             if(old!=null)old.Dispose();
