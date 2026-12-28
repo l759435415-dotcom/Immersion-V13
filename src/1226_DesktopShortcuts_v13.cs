@@ -4,42 +4,61 @@ using System.IO;
 
 namespace Immersion {
     internal static class HomeShortcut {
-        // Only after the main window has actually been shown. Never touch the
-        // user's desktop in the login helper, taskbar worker or offline tests.
-        internal static void OnFirstShow(Main window,string folder){
-            EventHandler ready=null;
-            ready=delegate{
-                if(!window.IsVisible)return;
-                window.ContentRendered-=ready;
-                System.Threading.Tasks.Task.Run(delegate{
-                    try{
-                        CreateOnce(folder,Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
-                            System.Reflection.Assembly.GetExecutingAssembly().Location);
-                    }catch(Exception){ /* Read-only folders or disabled shell automation: the app still runs. */ }
+        static int checking;
+
+        // Run only for interactive opens, including a second launch while in the tray.
+        internal static async void Ensure(Action<string> notify){
+            if(System.Threading.Interlocked.Exchange(ref checking,1)!=0)return;
+            try{
+                await System.Threading.Tasks.Task.Run(delegate{
+                    CreateOrFind(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
+                        System.Reflection.Assembly.GetExecutingAssembly().Location);
                 });
-            };
-            window.ContentRendered+=ready;
+            }catch(Exception){
+                notify("桌面快捷方式创建失败，请检查桌面写入权限后重新打开沉浸。");
+            }finally{System.Threading.Interlocked.Exchange(ref checking,0);}
         }
-        internal static void CreateOnce(string folder,string desktop,string exe){
-            var marker=Path.Combine(folder,"desktop-v13.txt");
-            if(File.Exists(marker) || !Directory.Exists(desktop))return;
-            Directory.CreateDirectory(folder);
+
+        // Repair links created by this app, but never replace an unrelated desktop item.
+        internal static string CreateOrFind(string desktop,string exe){
+            if(!Directory.Exists(desktop))throw new DirectoryNotFoundException();
             dynamic shell=Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell",true));
-            for(int i=0;i<100;i++){
+            string path=null;
+            foreach(var existing in Directory.EnumerateFiles(desktop,"Immersion*.lnk",SearchOption.TopDirectoryOnly)){
+                try{
+                    dynamic link=shell.CreateShortcut(existing);
+                    string target=link.TargetPath;
+                    bool same=String.Equals(target,exe,StringComparison.OrdinalIgnoreCase);
+                    if(link.Description=="Immersion V13" && link.Arguments=="--home" &&
+                       (same || String.Equals(Path.GetDirectoryName(target),Path.GetDirectoryName(exe),StringComparison.OrdinalIgnoreCase))){
+                        path=existing;
+                        if(same)break;
+                    }else if(same && String.IsNullOrEmpty((string)link.Arguments))return existing;
+                }catch(Exception){ /* Ignore unreadable shortcuts. */ }
+            }
+            bool created=path==null;
+            for(int i=0;created && i<100;i++){
                 string name=i==0?"Immersion":i==1?"Immersion V13":"Immersion V13 ("+i+")";
-                string path=Path.Combine(desktop,name+".lnk");
-                if(File.Exists(path) || Directory.Exists(path))continue;
-                dynamic shortcut=shell.CreateShortcut(path);
+                string candidate=Path.Combine(desktop,name+".lnk");
+                if(!File.Exists(candidate) && !Directory.Exists(candidate)){path=candidate;break;}
+            }
+            if(path==null)throw new IOException();
+            string icon=ShellIdentity.IconPath(exe)+",0";
+            dynamic shortcut=shell.CreateShortcut(path);
+            if(created || !String.Equals((string)shortcut.TargetPath,exe,StringComparison.OrdinalIgnoreCase) ||
+                !String.Equals((string)shortcut.IconLocation,icon,StringComparison.OrdinalIgnoreCase)){
                 shortcut.TargetPath=exe;
                 shortcut.WorkingDirectory=Path.GetDirectoryName(exe);
-                shortcut.IconLocation=exe+",0";
+                shortcut.IconLocation=icon;
                 shortcut.Description="Immersion V13";
                 shortcut.Arguments="--home";
-                if(File.Exists(path))continue;
+                if(created && (File.Exists(path) || Directory.Exists(path)))throw new IOException();
                 shortcut.Save();
-                if(File.Exists(path))File.WriteAllText(marker,"1");
-                return;
             }
+            if(!File.Exists(path))throw new IOException();
+            try{ShellIdentity.Stamp(path);}
+            finally{ShellIdentity.Notify(path,created);}
+            return path;
         }
     }
 

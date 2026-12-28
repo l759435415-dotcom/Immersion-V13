@@ -55,7 +55,8 @@ namespace Immersion {
         }
     }
 
-    internal sealed class TimeCard : Widget {
+    // Desktop widgets share one stacking rule. Their popups remain ordinary windows.
+    internal static class DesktopLayer {
         const int ExStyle=-20,NoActivate=0x08000000,ToolWindow=0x80;
         const int MouseActivate=0x21,WindowPosChanging=0x46;
         const uint NoZOrder=4,NoFocus=0x10,ShowFlag=0x40;
@@ -68,9 +69,8 @@ namespace Immersion {
         [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h,int index);
         [DllImport("user32.dll")] static extern int SetWindowLong(IntPtr h,int index,int value);
         [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int w,int height,uint flags);
-        protected override void OnSourceInitialized(EventArgs e){
-            base.OnSourceInitialized(e);
-            var h=new WindowInteropHelper(this).Handle;
+        internal static void Attach(Window window){
+            var h=new WindowInteropHelper(window).Handle;
             SetWindowLong(h,ExStyle,GetWindowLong(h,ExStyle)|NoActivate|ToolWindow);
             HwndSource.FromHwnd(h).AddHook(KeepBehindApps);
             SetWindowPos(h,Bottom,0,0,0,0,NoFocus|3);
@@ -91,6 +91,13 @@ namespace Immersion {
                 }
             }
             return IntPtr.Zero;
+        }
+    }
+
+    internal sealed class TimeCard : Widget {
+        protected override void OnSourceInitialized(EventArgs e){
+            base.OnSourceInitialized(e);
+            DesktopLayer.Attach(this);
         }
         readonly TextBlock date=UI.T("",21,"#F1F8FF",true), time=UI.T("",84,"#FFFFFF",true);
         readonly TextBlock seconds=UI.T("",34,"#E5F5FF",true);

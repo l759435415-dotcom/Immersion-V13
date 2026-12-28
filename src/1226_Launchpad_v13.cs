@@ -20,7 +20,7 @@ namespace Immersion {
         readonly Library data;
         readonly Action save;
         readonly Action<string> notify;
-        readonly LaunchIcons icons=new LaunchIcons();
+        readonly LaunchIcons icons;
         readonly LaunchIndex index=new LaunchIndex();
         readonly List<string> files=new List<string>();
         readonly bool test;
@@ -36,7 +36,7 @@ namespace Immersion {
         internal string TestOpened;
 
         internal Launchpad(DockWindow parent,Library library,Action saveLibrary,List<string> testFiles,Action<string> message){
-            dock=parent;data=library;save=saveLibrary;notify=message;
+            dock=parent;icons=parent.Shortcuts;data=library;save=saveLibrary;notify=message;
             test=testFiles!=null;Owner=parent;Title="Immersion · 启动台";
             WindowStartupLocation=WindowStartupLocation.Manual;
             Topmost=true;ShowInTaskbar=false;ResizeMode=ResizeMode.NoResize;
@@ -95,7 +95,7 @@ namespace Immersion {
                 else if(e.Key==Key.PageDown || e.Key==Key.PageUp){Turn(e.Key==Key.PageDown?1:-1);e.Handled=true;}
             };
             PreviewMouseWheel+=delegate(object s,MouseWheelEventArgs e){Turn(e.Delta<0?1:-1);e.Handled=true;};
-            Closed+=delegate{closed=true;motionRun++;ResetPages();icons.Dispose();};
+            Closed+=delegate{closed=true;motionRun++;ResetPages();if(!test){icons.Changed-=SyncDesktop;icons.Show(null);}};
             Deactivated+=delegate{
                 if(test || picking || closed)return;
                 Dispatcher.BeginInvoke(DispatcherPriority.Input,new Action(delegate{
@@ -104,23 +104,22 @@ namespace Immersion {
             };
             if(test){files.AddRange(testFiles);Filter();}
             else {
-                loading=true;Filter();
-                Loaded+=delegate{Query.Focus();Keyboard.Focus(Query);ReadDesktop();};
+                icons.Changed+=SyncDesktop;
+                SyncDesktop();
+                Loaded+=delegate{Query.Focus();Keyboard.Focus(Query);if(!loading)icons.Refresh();};
             }
         }
-        async void ReadDesktop(){
-            int failed=0;
-            var extra=data.Apps.ToArray();
-            try {
-                var list=await System.Threading.Tasks.Task.Run(delegate{
-                    var result=DesktopShortcuts.Scan(DesktopShortcuts.Roots(),new string[0],out failed);
-                    return result.Concat(extra.Where(File.Exists)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-                });
-                if(closed)return;
-                foreach(var path in list)if(!files.Contains(path,StringComparer.OrdinalIgnoreCase))files.Add(path);
-                unavailable=failed;
-            }catch(Exception){unavailable=1;}
-            if(!closed){loading=false;Filter();}
+        void SyncDesktop(){
+            if(closed)return;
+            loading=icons.Files==null;
+            unavailable=icons.Unavailable;
+            int page=index.Page;
+            files.Clear();
+            if(!loading)files.AddRange(icons.Files);
+            ResetPages();
+            index.Reset(files,Query.Text);
+            index.Move(page);
+            RenderPage();
         }
         void Filter(){
             ResetPages();
@@ -139,12 +138,17 @@ namespace Immersion {
                 var stack=new StackPanel{Width=106};
                 var icon=new Grid{Width=52,Height=52};
                 icon.Effect=new DropShadowEffect{ShadowDepth=3,BlurRadius=8,Opacity=.27};
-                var fallback=Badge(name,files.IndexOf(file));icon.Children.Add(fallback);
-                pending[file]=delegate(BitmapSource source){
+                Action<BitmapSource> show=delegate(BitmapSource source){
                     var image=new Image{Source=source,Stretch=Stretch.Uniform};
                     RenderOptions.SetBitmapScalingMode(image,BitmapScalingMode.HighQuality);
                     icon.Children.Clear();icon.Children.Add(image);
                 };
+                var ready=test?null:icons.Get(file);
+                if(ready!=null)show(ready);
+                else{
+                    icon.Children.Add(Badge(name,files.IndexOf(file)));
+                    if(!test)pending[file]=show;
+                }
                 stack.Children.Add(icon);
                 var caption=UI.T(name,12.5,"#FFFFFF");
                 caption.TextAlignment=TextAlignment.Center;
@@ -162,7 +166,7 @@ namespace Immersion {
                     var remove=new MenuItem{Header="从启动台移出，保留原文件"};
                     remove.Click+=delegate{
                         data.Apps.RemoveAll(p=>String.Equals(p,file,StringComparison.OrdinalIgnoreCase));
-                        files.Remove(file);save();Filter();
+                        files.Remove(file);save();Filter();icons.Refresh();
                     };
                     menu.Items.Add(remove);tile.ContextMenu=menu;
                 }
@@ -204,7 +208,7 @@ namespace Immersion {
                         data.Apps.Add(path);files.Add(path);
                     }
                     save();Query.Clear();Filter();
-                    if(index.Move(index.Pages))RenderPage();
+                    if(index.Move(index.Pages))RenderPage();icons.Refresh();
                 }
             }finally{picking=false;Activate();Query.Focus();}
         }

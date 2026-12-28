@@ -29,7 +29,7 @@ namespace Immersion {
         readonly DispatcherTimer repair=new DispatcherTimer(DispatcherPriority.Input){Interval=TimeSpan.FromMilliseconds(16)};
         IntPtr host,parent,icons,observer;
         HwndSource surface;
-        bool closed;
+        bool closed,waitingForVideo;
         Player player;
         internal System.Threading.Tasks.Task<bool> VideoReady {get{return player.VideoReady;}}
         public Wallpaper(Scene scene,bool fx,Action<string> fail){
@@ -63,6 +63,15 @@ namespace Immersion {
             var old=player;
             root.Child=next;player=next;
             if(old!=null)old.Dispose();
+            if(waitingForVideo)RevealVideo(next);
+        }
+        async void RevealVideo(Player source){
+            // Keep the matching system still visible while WPF initializes its decoder.
+            if(!await source.VideoReady || closed || source!=player)return;
+            await Dispatcher.Yield(DispatcherPriority.Background);
+            if(closed || source!=player || !waitingForVideo)return;
+            waitingForVideo=false;
+            SetLayeredWindowAttributes(host,0,255,2);
         }
         bool Place(bool first){
             Box box,own;
@@ -104,7 +113,8 @@ namespace Immersion {
             // its ordinary WPF child renders the image and moving stars.
             uint ex=0x08000080u | (icons!=IntPtr.Zero?0x80000u:0);
             host=CreateWindowEx(ex,"STATIC","Immersion.Wallpaper",0x46000000,0,0,box.right,box.bottom,parent,IntPtr.Zero,IntPtr.Zero,IntPtr.Zero);
-            if(host==IntPtr.Zero || (icons!=IntPtr.Zero && !SetLayeredWindowAttributes(host,0,255,2)))return false;
+            waitingForVideo=restoring && icons!=IntPtr.Zero && !VideoReady.IsCompleted;
+            if(host==IntPtr.Zero || (icons!=IntPtr.Zero && !SetLayeredWindowAttributes(host,0,(byte)(waitingForVideo?0:255),2)))return false;
             var options=new HwndSourceParameters("Immersion.Scene",box.right,box.bottom){
                 WindowStyle=0x56000000,ParentWindow=host,PositionX=0,PositionY=0};
             surface=new HwndSource(options);
@@ -114,6 +124,7 @@ namespace Immersion {
             root.UpdateLayout();
             if(!Place(true))return false;
             observer=SetWinEventHook(0x8002,0x8004,IntPtr.Zero,orderChanged,0,0,2);
+            if(waitingForVideo)RevealVideo(player);
             check.Start();return true;
         }
         public void Close(){

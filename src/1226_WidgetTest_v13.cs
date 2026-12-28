@@ -8,8 +8,8 @@ using System.Windows.Media.Imaging;
 namespace Immersion {
     internal partial class Main {
         void WidgetTests(string folder){
-            if(tools.Clock.Topmost || !tools.Island.Topmost || !tools.Dock.Topmost)
-                throw new Exception("Desktop clock must stay behind apps, independently of Dock and island");
+            if(tools.Clock.Topmost || !tools.Island.Topmost || tools.Dock.Topmost)
+                throw new Exception("Clock and Dock must stay behind apps, with the island above them");
             var lines=TimedLines.Parse("[offset:+100]\n[00:01.23][00:03.120]A\n[00:02.000]B\n[00:04.00]");
             if(lines.At(1130)!="A" || lines.At(1129)!="" || lines.At(2500)!="B" || lines.At(3020)!="A" ||
                lines.At(3900)!="" || lines.At(2200)!="B")throw new Exception("LRC timing");

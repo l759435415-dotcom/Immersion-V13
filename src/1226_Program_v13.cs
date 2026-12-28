@@ -9,7 +9,7 @@ using System.Threading.Tasks;
 
 [assembly: AssemblyTitle("Immersion")]
 [assembly: AssemblyProduct("Immersion")]
-[assembly: AssemblyVersion("13.0.2.0")]
+[assembly: AssemblyVersion("13.0.3.0")]
 
 namespace Immersion {
     internal partial class Main {
@@ -149,6 +149,7 @@ namespace Immersion {
             });
         }
         [STAThread] public static int Main(string[] args) {
+            ShellIdentity.Start();
             if(args.Length>0 && args[0]=="--install-release")return ReleaseUpdate.Install(args);
             if(args.Length==1 && args[0]=="--taskbar-session")return TaskbarSession.Run();
             uint parent;
@@ -167,12 +168,14 @@ namespace Immersion {
                         if(!login)session.RequestOpen(args.Length==1 && args[0]=="--home");
                         return 0;
                     }
+                    if(!test && SessionSignal.ForwardToLegacy(login,args.Length==1 && args[0]=="--home"))return 0;
                     var registration=test?null:Task.Run(new Func<bool>(LoginRegistration.Enabled));
                     var data=login?new Library(folder,true):null;
                     Task<BitmapSource> warm=null;
                     if(data!=null)warm=WarmWallpaper(data.Items.FirstOrDefault(s=>s.Key==data.Login.Wallpaper));
                     var app=new Application{ShutdownMode=ShutdownMode.OnMainWindowClose};
                     var window=new Main(folder,test,login,data);
+                    ShellIdentity.Bind(window);
                     // Prepare the invisible Dock while Windows verifies the login entry.
                     // No window is shown until the current executable is authorized.
                     if(login && data.Login.Dock)window.PrepareLoginDock();
@@ -181,9 +184,11 @@ namespace Immersion {
                     app.MainWindow=window;
                     if(session!=null){
                         session.Listen(window);
-                        HomeShortcut.OnFirstShow(window,folder);
+                        if(!enabled)window.AddTray();
+                        app.SessionEnding+=delegate{window.AllowSystemExit();};
+                        if(!login)window.Dispatcher.BeginInvoke(new Action(window.EnsureDesktopEntry));
                     }
-                    if(enabled)window.StartSession(warm);
+                    if(enabled)window.StartSession(warm,login);
                     if(!test)window.Dispatcher.BeginInvoke(new Action(()=>window.CheckRelease(false)));
                     if(login)return app.Run();
                     if(test)ConfigureTest(window,app,folder,args);

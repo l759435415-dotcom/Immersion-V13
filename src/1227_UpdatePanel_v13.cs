@@ -91,7 +91,7 @@ namespace Immersion {
                     if(closing || cancel.IsCancellationRequested)return;
                     committed=true;later.IsEnabled=false;accept.Content="正在重启…";
                     if(!await release.PrepareSwap(dir,!IsVisible && loginEnabled))throw new InvalidOperationException();
-                    committed=false;window.Close();Close();
+                    committed=false;window.Close();ExitApplication();
                 }catch(Exception){
                     if(cancel.IsCancellationRequested || closing)return;
                     committed=false;message.Text="更新未完成，原版已保留。\n请检查网络、文件权限和发布包后重试。";

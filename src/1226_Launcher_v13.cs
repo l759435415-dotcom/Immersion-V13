@@ -26,18 +26,19 @@ namespace Immersion {
         bool dragged,manualHeight;
         internal BarMode Mode {get;private set;}
         internal Launchpad pad;
+        internal readonly LaunchIcons Shortcuts;
         readonly Library library;
         readonly Action saveLibrary;
         readonly Dictionary<string,BitmapSource> cache=new Dictionary<string,BitmapSource>(StringComparer.OrdinalIgnoreCase);
 
         public DockWindow(Action<string> notify,bool testing,Library data,Action save){
-            library=data;saveLibrary=save;
+            library=data;saveLibrary=save;Shortcuts=new LaunchIcons(data);
             say=notify;test=testing;
             capacity=test?9:Math.Min(20,Math.Max(1,(int)((SystemParameters.WorkArea.Width-334)/50)));
             Title="Immersion · Dock";
             WindowStyle=WindowStyle.None;ResizeMode=ResizeMode.NoResize;
             SizeToContent=SizeToContent.WidthAndHeight;
-            ShowInTaskbar=false;ShowActivated=false;Topmost=true;
+            ShowInTaskbar=false;ShowActivated=false;Topmost=false;
             AllowsTransparency=true;Background=Brushes.Transparent;
             FontFamily=new FontFamily("Microsoft YaHei UI");
             var container=new Grid{Margin=new Thickness(14,24,14,12)};
@@ -71,10 +72,10 @@ namespace Immersion {
             PreviewKeyDown+=delegate(object o,KeyEventArgs e){if(e.Key==Key.Escape)ClosePopup();};
             Loaded+=delegate{
                 Position();Locate();BeginWatching();
-                if(!test)SystemParameters.StaticPropertyChanged+=OnDesktopGeometry;
+                if(!test){SystemParameters.StaticPropertyChanged+=OnDesktopGeometry;Shortcuts.Start();}
             };
             SizeChanged+=delegate{if(IsLoaded){Position();Locate();}};
-            Closed+=delegate{if(!test)SystemParameters.StaticPropertyChanged-=OnDesktopGeometry;finished=true;refresh.Stop();StopTracking();ClosePopup();};
+            Closed+=delegate{if(!test)SystemParameters.StaticPropertyChanged-=OnDesktopGeometry;finished=true;refresh.Stop();StopTracking();ClosePopup();Shortcuts.Dispose();};
             Build();
         }
         internal void SetBarMode(BarMode value){
@@ -97,30 +98,9 @@ namespace Immersion {
             return mode==BarMode.Normal?workBottom-height-2:screenBottom-height+padding-2;
         }
         [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr FindWindow(string cls,string caption);
-        [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr window,int index);
-        [StructLayout(LayoutKind.Sequential)]
-        struct DockPosition {
-            internal IntPtr Window,After;
-            internal int X,Y,Width,Height;
-            internal uint Flags;
-        }
         protected override void OnSourceInitialized(EventArgs e){
             base.OnSourceInitialized(e);
-            if(!test)HwndSource.FromHwnd(new WindowInteropHelper(this).Handle).AddHook(KeepBelowTray);
-        }
-        IntPtr KeepBelowTray(IntPtr hwnd,int message,IntPtr w,IntPtr l,ref bool handled){
-            const int WindowPosChanging=0x46,ExStyle=-20,TopmostStyle=8;
-            const uint NoZOrder=4;
-            if(message!=WindowPosChanging || Mode!=BarMode.Auto || l==IntPtr.Zero)return IntPtr.Zero;
-            var pos=(DockPosition)Marshal.PtrToStructure(l,typeof(DockPosition));
-            if((pos.Flags&NoZOrder)!=0 || (pos.After!=IntPtr.Zero && pos.After!=new IntPtr(-1)))return IntPtr.Zero;
-            // Avoid raising the Dock above the tray during a click or WPF resize.
-            var tray=FindWindow("Shell_TrayWnd",null);
-            if(tray!=IntPtr.Zero && (GetWindowLong(tray,ExStyle)&TopmostStyle)!=0){
-                pos.After=tray;
-                Marshal.StructureToPtr(pos,l,false);
-            }
-            return IntPtr.Zero;
+            DesktopLayer.Attach(this);
         }
         [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window,out TaskbarSession.Area bounds);
         double NormalBottom(Rect work,double screenBottom){

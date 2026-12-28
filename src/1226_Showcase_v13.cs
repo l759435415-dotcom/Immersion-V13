@@ -245,12 +245,14 @@ namespace Immersion {
             var total=UI.T("  /  "+(detail?lib.Items.Count:homeItems.Count).ToString("00"),13,"#BDCEE9");UI.Space(total,2,3);counter.Children.Add(total);
             step.Children.Add(counter);step.Children.Add(controls);footer.Children.Add(step);
             var wording=UI.T("",14,"#182B4A",true);
-            Action updateApply=delegate{wording.Text=item==applied?"停止壁纸":"设为桌面壁纸";};
+            Action updateApply=delegate{wording.Text=item==applied || (item==engineHome && EngineActive(item.Origin))?"停止壁纸":"设为桌面壁纸";};
             updateApply();
             var apply=UI.Btn("",async delegate{
                 if(item==engineHome){
                     try{
-                        if(!await DesktopEngine.ApplyDesktop(item.Origin.EngineProject,()=>closing))Notify("请检查壁纸引擎和项目文件。");
+                        if(EngineActive(item.Origin))StopWallpaper();
+                        else if(!await SelectEngine(item.Origin,()=>false))Notify("请检查壁纸引擎和项目文件。");
+                        else updateApply();
                     }catch(Exception){Notify("壁纸项目暂不可用。");}
                     return;
                 }

@@ -8,12 +8,13 @@ $target = Join-Path $Output '1226_Immersion_v13.exe'
 $options = @('/nologo','/target:winexe','/optimize+','/platform:x64','/codepage:65001','/utf8output',"/out:$target")
 $options += "/win32manifest:$PSScriptRoot\assets\1226_Immersion_v13.manifest"
 $options += "/win32icon:$PSScriptRoot\assets\1226_DesktopIcon_v13.ico"
+$options += "/resource:$PSScriptRoot\assets\1226_DesktopIcon_v13.ico,Immersion.Desktop.ico"
 foreach ($lib in 'WindowsBase','PresentationCore','PresentationFramework') {
     $options += "/reference:$fw\WPF\$lib.dll"
 }
 $options += '/reference:System.Xaml.dll','/reference:System.Drawing.dll','/reference:System.Core.dll','/reference:Accessibility.dll','/reference:System.Windows.Forms.dll','/reference:Microsoft.CSharp.dll'
 $options += '/reference:System.Web.Extensions.dll','/reference:System.Net.Http.dll'
-foreach($lib in 'Windows.Media','Windows.Foundation','Windows.Storage') {
+foreach($lib in 'Windows.Media','Windows.Foundation','Windows.Storage','Windows.Graphics') {
     $options+="/reference:$env:windir\System32\WinMetadata\$lib.winmd"
 }
 foreach($lib in 'System.Runtime','System.Runtime.WindowsRuntime','System.Runtime.InteropServices.WindowsRuntime','System.Collections','System.Threading.Tasks') {

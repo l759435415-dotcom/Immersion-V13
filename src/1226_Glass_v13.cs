@@ -175,11 +175,10 @@ namespace Immersion {
             };
             right.Children.Add(glass);UI.Space(glass,0,0,10);
             string[] symbols={gear,"M2 10 H18","M3 3 H17 V17 H3 Z","M4 4 L16 16 M16 4 L4 16"};
-            string[] tips={"偏好设置","最小化","最大化或还原","关闭并停止所有组件"};
+            string[] tips={"偏好设置","最小化","最大化或还原","收起到系统托盘"};
             Action[] actions={Settings,delegate{WindowState=WindowState.Minimized;},Maximize,CloseOrHide};
             for(int i=0;i<4;i++){
                 var b=RoundButton(symbols[i],tips[i],36,i==0?17:13,actions[i]);b.Background=Brushes.Transparent;
-                if(i==3)closeButton=b;
                 right.Children.Add(b);
             }
             bar.SizeChanged+=delegate{

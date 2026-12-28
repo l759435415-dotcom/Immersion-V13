@@ -64,17 +64,51 @@ namespace Immersion {
                     (string)ReadMember(action,"Arguments")=="--login";
             }catch{return false;}
         }
-        static void SetTask(bool enable){
+        // A registration can outlive its portable folder. Only transfer a recognized
+        // Immersion entry, and only after the user approves that exact previous path.
+        const string Description="登录后在托盘启动沉浸，恢复桌面壁纸和组件。";
+        static bool AppPath(string path){
+            return !String.IsNullOrEmpty(path) && Path.IsPathRooted(path) &&
+                path.EndsWith(".exe",StringComparison.OrdinalIgnoreCase) &&
+                path.IndexOfAny(Path.GetInvalidPathChars())<0;
+        }
+        static string RunPath(string value){
+            const string suffix="\" --login";
+            if(String.IsNullOrEmpty(value) || value.Length<=1+suffix.Length || value[0]!='"' ||
+                !value.EndsWith(suffix,StringComparison.OrdinalIgnoreCase))return null;
+            var path=value.Substring(1,value.Length-1-suffix.Length);
+            return AppPath(path)?path:null;
+        }
+        static string PreviousTask(dynamic task){
+            if(task==null)return null;
+            dynamic definition=task.Definition,actions=definition.Actions;
+            if(actions.Count!=1 || actions[1].Type!=0 || (string)actions[1].Arguments!="--login" ||
+                (string)definition.RegistrationInfo.Description!=Description)return null;
+            var path=(string)actions[1].Path;
+            return AppPath(path)?path:null;
+        }
+        static void Approve(string path,Func<string,bool> confirm){
+            if(path==null)throw new IOException("无法确认原启动项属于沉浸，已保留原设置。");
+            if(!confirm(path))throw new OperationCanceledException();
+        }
+        static void SetTask(bool enable,Func<string,bool> confirm,ref bool transferring){
             dynamic service=Scheduler(),root=service.GetFolder("\\");
             dynamic task=Find(root);
-            if(task!=null && !Matches(task))
-                throw new IOException("其他副本已启用登录任务，请先在原副本中关闭。");
+            if(task!=null && !Matches(task)){
+                if(!enable)throw new IOException("登录任务已更改，未修改其他副本。");
+                transferring=true;
+                string previous=PreviousTask(task);
+                Approve(previous,confirm);
+                task=Find(root);
+                if(!String.Equals(previous,(string)PreviousTask(task),StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("登录任务已更改，请重新保存。");
+            }
             if(!enable){
                 if(task!=null)root.DeleteTask(taskName,0);
                 return;
             }
             dynamic spec=service.NewTask(0);
-            spec.RegistrationInfo.Description="登录后在托盘启动沉浸，恢复桌面壁纸和组件。";
+            spec.RegistrationInfo.Description=Description;
             spec.Principal.UserId=sid;
             spec.Principal.LogonType=3;
             spec.Principal.RunLevel=0;
@@ -92,14 +126,27 @@ namespace Immersion {
             dynamic saved=root.RegisterTaskDefinition(taskName,spec,task==null?2:4,sid,null,3,null);
             if(!Matches(saved) || !saved.Enabled)throw new IOException("登录任务未生效。");
         }
-        internal static void Set(bool enable){
+        internal static void Set(bool enable,Func<string,bool> confirm){
             using(var key=Registry.CurrentUser.CreateSubKey(Run)){
                 var old=key.GetValue(Name,null,RegistryValueOptions.DoNotExpandEnvironmentNames);
-                if(enable && old!=null && !Owns(old as string))
-                    throw new IOException("已有其他副本的启动项，请先在原副本中关闭。");
-                try{SetTask(enable);}
+                string approved=null;
+                Func<string,bool> approve=delegate(string path){
+                    if(String.Equals(path,approved,StringComparison.OrdinalIgnoreCase))return true;
+                    if(!confirm(path))return false;
+                    approved=path;
+                    return true;
+                };
+                bool transferRun=enable && old!=null && !Owns(old as string);
+                if(transferRun){
+                    Approve(RunPath(old as string),approve);
+                    if(!Object.Equals(old,key.GetValue(Name,null,RegistryValueOptions.DoNotExpandEnvironmentNames)))
+                        throw new IOException("启动项已更改，请重新保存。");
+                }
+                bool transferring=false;
+                try{SetTask(enable,approve,ref transferring);}
                 catch(Exception ex){
-                    if(!(ex is COMException || ex is UnauthorizedAccessException))throw;
+                    // Never create a competing Run entry if a task transfer failed.
+                    if(transferring || !(ex is COMException || ex is UnauthorizedAccessException))throw;
                     if(!enable && !Owns(old as string))throw;
                     if(enable){
                         if(Command(exe).Length>260)throw new IOException("请将程序移到较短的路径。");
@@ -107,20 +154,46 @@ namespace Immersion {
                         return;
                     }
                 }
-                if(Owns(old as string))key.DeleteValue(Name,false);
+                if((Owns(old as string) || transferRun) &&
+                    Object.Equals(old,key.GetValue(Name,null,RegistryValueOptions.DoNotExpandEnvironmentNames)))
+                    key.DeleteValue(Name,false);
             }
         }
     }
 
-    // The same portable executable may be opened again while its window is hidden.
+    // One interactive instance per Windows user and session, across portable folders.
     internal sealed class SessionSignal : IDisposable {
         readonly EventWaitHandle signal,home;
         RegisteredWaitHandle listener,homeListener;
         internal readonly bool First;
         internal SessionSignal(){
-            string name=Assembly.GetExecutingAssembly().Location.ToUpperInvariant().Replace('\\','|');
+            string name="User."+System.Security.Principal.WindowsIdentity.GetCurrent().User.Value;
             signal=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\Immersion.V13."+name,out First);
             home=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\Immersion.V13.Home."+name);
+        }
+        // Older releases listen on a path-based event. If one is already running,
+        // wake it instead of starting a second desktop. Never start its executable.
+        internal static bool ForwardToLegacy(bool login,bool toHome){
+            using(var self=System.Diagnostics.Process.GetCurrentProcess()){
+                int session=self.SessionId;
+                foreach(var other in System.Diagnostics.Process.GetProcesses()){
+                    using(other){
+                        try{
+                            if(other.Id==self.Id || other.ProcessName.IndexOf("Immersion",StringComparison.OrdinalIgnoreCase)<0 ||
+                               other.SessionId!=session)continue;
+                            string name=other.MainModule.FileName.ToUpperInvariant().Replace('\\','|');
+                            EventWaitHandle signal;
+                            if(!EventWaitHandle.TryOpenExisting(@"Local\Immersion.V13."+(toHome?"Home.":"")+name,out signal))continue;
+                            using(signal){if(!login)signal.Set();}
+                            return true;
+                        }catch(InvalidOperationException){}
+                         catch(System.ComponentModel.Win32Exception){}
+                         catch(UnauthorizedAccessException){}
+                         catch(ArgumentException){}
+                    }
+                }
+            }
+            return false;
         }
         internal void RequestOpen(bool toHome){(toHome?home:signal).Set();}
         internal void Listen(Main window){
@@ -169,7 +242,20 @@ namespace Immersion {
 
     internal partial class Main {
         bool loginEnabled,restoring;
-        Button closeButton;
+        bool exitRequested;
+        internal void AllowSystemExit(){exitRequested=true;}
+        void ExitApplication(){exitRequested=true;Close();}
+        internal void EnsureDesktopEntry(){
+            if(!testing && !closing)HomeShortcut.Ensure(delegate(string text){if(IsVisible && !closing)Notify(text);});
+        }
+        // WPF's native close route (Alt+F4 and taskbar Close) must behave like X.
+        void OnMainClosing(object sender,System.ComponentModel.CancelEventArgs e){
+            if(testing || exitRequested || Dispatcher.HasShutdownStarted)return;
+            e.Cancel=true;
+            Dispatcher.BeginInvoke(new Action(delegate{
+                if(IsVisible && !closing && !exitRequested)CloseOrHide();
+            }));
+        }
         Forms.NotifyIcon tray;
         [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr h);
         [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr FindWindow(string cls,string title);
@@ -188,25 +274,23 @@ namespace Immersion {
                 finally{DestroyIcon(h);}
             }
         }
-        void AddTray(){
+        internal void AddTray(){
             if(tray!=null)return;
             var menu=new Forms.ContextMenu();
             menu.MenuItems.Add("打开沉浸",delegate{OpenFromTray();});
             menu.MenuItems.Add("-");
-            menu.MenuItems.Add("退出沉浸",delegate{Dispatcher.BeginInvoke(new Action(Close));});
+            menu.MenuItems.Add("退出沉浸",delegate{Dispatcher.BeginInvoke(new Action(ExitApplication));});
             tray=new Forms.NotifyIcon{Text="Immersion · 沉浸 V13",Icon=TrayIcon(),ContextMenu=menu};
             tray.MouseClick+=delegate(object sender,Forms.MouseEventArgs e){
                 if(e.Button==Forms.MouseButtons.Left)OpenFromTray();
             };
             tray.Visible=true;
-            if(closeButton!=null)closeButton.ToolTip="收起到系统托盘";
         }
         void RemoveTray(){
             if(tray==null)return;
             var icon=tray.Icon;var menu=tray.ContextMenu;
             tray.Visible=false;tray.Dispose();tray=null;
             menu.Dispose();icon.Dispose();
-            if(closeButton!=null)closeButton.ToolTip="关闭并停止所有组件";
         }
         internal void OpenHome(){
             if(IsVisible && !closing && preferences==null){
@@ -217,16 +301,23 @@ namespace Immersion {
         }
         internal void OpenFromTray(){
             if(closing)return;
+            EnsureDesktopEntry();
             if(!IsVisible){
                 BuildInterface();
-                if(closeButton!=null && tray!=null)closeButton.ToolTip="收起到系统托盘";
                 index=0;Go(0);Show();
             }
             if(WindowState==WindowState.Minimized)WindowState=WindowState.Normal;
             Activate();
         }
         void CloseOrHide(){
-            if(tray==null){Close();return;}
+            if(closing || exitRequested || !IsVisible)return;
+            // A click during startup can precede deferred tray initialization.
+            try{AddTray();}
+            catch(Exception){
+                RemoveTray();
+                WindowState=WindowState.Minimized;
+                return;
+            }
             if(taskSheet!=null)DismissTaskSheet();
             Hide();Clear();refreshHome=null;
             foreach(var item in lib.Items)item.ReleasePreview();
@@ -236,17 +327,19 @@ namespace Immersion {
             var state=lib.Login;
             state.Clock=tools.Clock!=null;state.Dock=tools.Dock!=null;state.Island=tools.Island!=null;
             state.Mode=taskbar.Mode;state.Clear=taskbar.Clear;state.Icons=icons.Enabled;
-            state.Wallpaper=applied==null?null:applied.Key;
+            if(pendingVideo==null && applied!=null)state.Wallpaper=applied.Key;
         }
         void SaveLogin(){if(loginEnabled && !closing && !restoring)Save();}
         void ChangeLogin(bool enable){
-            if(enable){
-                CaptureLogin();lib.Save();
-                try{AddTray();LoginRegistration.Set(true);}
-                catch{RemoveTray();throw;}
-            }else{
-                LoginRegistration.Set(false);RemoveTray();
-            }
+            if(enable){CaptureLogin();lib.Save();}
+            LoginRegistration.Set(enable,delegate(string previous){
+                return MessageBox.Show(this,
+                    "登录时启动当前指向另一份沉浸。\n\n原程序  "+previous+
+                    "\n当前程序  "+Assembly.GetExecutingAssembly().Location+
+                    "\n\n改为登录时启动当前程序吗？两份壁纸和设置都将保留，不会合并。",
+                    "切换登录启动程序",MessageBoxButton.YesNo,MessageBoxImage.Question,
+                    MessageBoxResult.No)==MessageBoxResult.Yes;
+            });
             loginEnabled=enable;
         }
         DockWindow pendingDock;
@@ -254,10 +347,11 @@ namespace Immersion {
             tools.SetDockMode(lib.Login.Mode);
             try{pendingDock=tools.PrepareBar(testing);}catch{pendingDock=null;}
         }
-        internal void StartSession(Task<System.Windows.Media.Imaging.BitmapSource> warm){
+        internal void StartSession(Task<System.Windows.Media.Imaging.BitmapSource> warm,bool atLogin){
             loginEnabled=true;
             restoring=true;
-            Dispatcher.BeginInvoke(DispatcherPriority.Loaded,new Action(()=>RestoreSession(warm)));
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded,new Action(()=>RestoreSession(warm,atLogin)));
+            Dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(delegate{if(!closing)AddTray();}));
         }
         async Task RestoreWallpaper(Scene scene,Task<System.Windows.Media.Imaging.BitmapSource> warm){
             // Decode imported stills off the dispatcher too. A disconnected drive
@@ -273,7 +367,7 @@ namespace Immersion {
             var elapsed=System.Diagnostics.Stopwatch.StartNew();
             while(elapsed.ElapsedMilliseconds<8500 && !closing && loginEnabled && applied==null){
                 if(Wallpaper.DesktopReady()){
-                    Apply(scene);
+                    Apply(scene,true);
                     if(applied!=null)break;
                 }
                 await Task.Delay(elapsed.ElapsedMilliseconds<1500?24:90);
@@ -286,7 +380,7 @@ namespace Immersion {
             var scene=await Task.Run(()=>SteamWallpaper.RestoreMedia(path));
             if(scene!=null && !closing && loginEnabled && applied==null)await RestoreWallpaper(scene,null);
         }
-        async void RestoreSession(Task<System.Windows.Media.Imaging.BitmapSource> warm){
+        async void RestoreSession(Task<System.Windows.Media.Imaging.BitmapSource> warm,bool atLogin){
             var state=lib.Login;
             var failed=new List<string>();
             try{
@@ -298,10 +392,11 @@ namespace Immersion {
                     var scene=lib.Items.FirstOrDefault(s=>s.Key==state.Wallpaper);
                     if(scene!=null)wallpaper=RestoreWallpaper(scene,warm);
                     else wallpaper=RestoreWorkshopFile(state.Wallpaper);
+                }else if(atLogin && !testing && applied==null && lib.EngineHomeId!=null){
+                    RestoreEngine(lib.EngineHomeId,wallpaperChoice);
                 }
                 await System.Windows.Threading.Dispatcher.Yield(DispatcherPriority.Background);
                 if(closing || !loginEnabled)return;
-                AddTray();
                 // Give a pending first frame priority over widget blur and media discovery.
                 if(wallpaper!=null && !wallpaper.IsCompleted){
                     await Task.WhenAny(wallpaper,Task.Delay(300));

@@ -82,6 +82,7 @@ namespace Immersion {
         public Main(string folder,bool test,bool background=false,Library data=null) {
             testing=test;Title="Immersion  ·  沉浸  V13";
             lib=data??new Library(folder,background);
+            if(!test)backdrop=new LoginBackdrop(folder);
             tools=new Tools(lib,delegate{if(!closing && !restoring){Save();if(page==3 && IsVisible)Draw();}},Notify,test);
             taskbar.Stopped+=delegate{
                 if(closing)return;
@@ -92,6 +93,7 @@ namespace Immersion {
                     Notify("任务栏显示已恢复，请重新打开任务栏美化。");
                 }
             };
+            Closing+=OnMainClosing;
             Closed+=delegate{closing=true;RemoveTray();icons.Dispose();taskbar.Dispose();cycle.Stop();toastTimer.Stop();tools.Close();StopWallpaper();if(initialized)Clear();};
             ResetHome();
             if(!background){BuildInterface();Draw();}
@@ -246,7 +248,7 @@ namespace Immersion {
                 AddTool(cards,cell,"03","桌面时钟","时分秒、日期和星期",tools.Clock!=null,tools.ToggleClock);
                 AddTool(cards,cell,"04","星光特效","内置壁纸的流星与微光",lib.Effects,ToggleEffects);
                 AddTool(cards,cell,"05","任务栏美化",TaskbarSummary(),(!testing && TaskbarSession.ExternalBackground) || taskbar.Mode!=BarMode.Normal,OpenTaskSheet);
-                AddTool(cards,cell,"06","桌面壁纸",desktop==null?"预览并选择一张壁纸":"点击停止，恢复原桌面",desktop!=null,delegate{if(desktop==null)Go(0);else{StopWallpaper();Draw();}});
+                AddTool(cards,cell,"06","桌面壁纸",HasWallpaper?"点击停止，恢复原桌面":"预览并选择一张壁纸",HasWallpaper,delegate{if(!HasWallpaper)Go(0);else{StopWallpaper();Draw();}});
                 AddTool(cards,cell,"07","图标隐藏","双击桌面空白处，隐藏或显示图标",icons.Enabled,ToggleIcons);
             }else{
                 Dictionary<Scene,WorkshopItem> registeredMotion=null;
@@ -464,28 +466,36 @@ namespace Immersion {
             if(desktop!=null)desktop.SetEffects(lib.Effects);
             Save();Draw();
         }
-        void StopWallpaper(){
-            if(desktop==null)return;
-            desktop.Close();desktop=null;applied=null;SaveLogin();
-            if(!closing && page==0 && !detail){ResetHome();Draw();}
+        void DetachWallpaper(){
+            if(desktop!=null)desktop.Close();
+            desktop=null;applied=null;pendingVideo=null;
         }
-        void Apply(Scene item){
+        void StopWallpaper(){
+            DetachWallpaper();
+            // Shutting down releases the renderer but keeps the next sign-in selection.
+            if(closing)return;
+            ++wallpaperChoice;
+            ReleaseEngine();
+            engineHome=null;lib.EngineHomeId=null;lib.Login.Wallpaper=null;
+            Save();SyncBackground(null);
+            if(page==0 && !detail){ResetHome();Draw();}
+        }
+        void Apply(Scene item,bool fromLogin=false){
             if(applied==item){StopWallpaper();return;}
             Wallpaper next=null;
             try{
                 if(desktop==null){
                     next=new Wallpaper(item,lib.Effects,delegate(string msg){
-                        if(desktop==next){StopWallpaper();if(IsVisible && page!=1)Go(2);Notify(msg);}
+                        if(desktop==next){DetachWallpaper();if(IsVisible && page!=1)Go(2);Notify(msg);}
                     });
-                    if(!next.Attach(restoring))throw new InvalidOperationException();
+                    if(!next.Attach(fromLogin))throw new InvalidOperationException();
                     desktop=next;
                 }else desktop.Replace(item,lib.Effects);
                 applied=item;
                 if(item.Video && item.Origin==null && !lib.Items.Contains(item))lib.Items.Add(item);
                 SyncWorkshopSound();
-                bool forgetEngine=lib.EngineHomeId!=null;
-                engineHome=null;lib.EngineHomeId=null;
-                if(forgetEngine && !loginEnabled)Save();else SaveLogin();
+                pendingVideo=item.Video?item:null;
+                CommitNative(item,desktop.VideoReady,++wallpaperChoice,fromLogin);
                 if(page==0 && !detail && !restoring){ResetHome();Draw();}
             }catch{if(next!=null)next.Close();if(!restoring)Notify("无法挂载桌面图层，请检查系统版本或其他壁纸软件。");}
         }
@@ -553,6 +563,9 @@ namespace Immersion {
             UI.Space(error,0,9);panel.Children.Add(error);
             savePreferences=UI.Btn("保存",delegate{
                 try{if(login!=loginEnabled)ChangeLogin(login);}
+                catch(OperationCanceledException){
+                    login=loginEnabled;PaintSwitch(loginOption,login,false);error.Visibility=Visibility.Collapsed;return;
+                }
                 catch(Exception ex){
                     error.Text=ex.Message;error.ToolTip=ex.Message;error.Visibility=Visibility.Visible;
                     card.Height=435;return;

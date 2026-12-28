@@ -49,7 +49,7 @@ namespace Immersion {
                 var exe=Path.Combine(folder,"wallpaper64.exe");
                 if(!File.Exists(exe))exe=Path.Combine(folder,"wallpaper32.exe");
                 if(!File.Exists(exe) || (File.GetAttributes(exe)&FileAttributes.ReparsePoint)!=0)return false;
-                using(var p=Process.Start(new ProcessStartInfo(exe){
+                using(var p=Process.Start(new ProcessStartInfo(exe,"-silent"){
                     WorkingDirectory=folder,UseShellExecute=false,CreateNoWindow=true
                 })){
                     if(p==null)return false;
@@ -77,7 +77,7 @@ namespace Immersion {
         }
         Button WorkshopAction(WorkshopItem item,TextBlock status){
 
-            string caption=ApplyingNative(item)?"停止壁纸":"设为桌面壁纸";
+            string caption=ApplyingNative(item) || EngineActive(item)?"停止壁纸":"设为桌面壁纸";
             Button button=null;
             button=UI.Btn(caption,delegate{ApplyWorkshop(item,button,status);},true,138);
             button.Height=34;
@@ -90,7 +90,7 @@ namespace Immersion {
             if(overlay==null || !button.IsEnabled || (item.Local==null && !workshop.Contains(item)))return;
             button.IsEnabled=false;
             try{
-                if(ApplyingNative(item)){
+                if(ApplyingNative(item) || EngineActive(item)){
                     StopWallpaper();button.Content="设为桌面壁纸";return;
                 }
                 var scene=item.Local??SteamWallpaper.NativeScene(item);
@@ -103,11 +103,7 @@ namespace Immersion {
                     }
                 }else if(item.EngineProject!=null){
                     button.Content="正在应用…";
-                    bool sent=await DesktopEngine.ApplyDesktop(item.EngineProject,()=>closing || workshopOverlay!=overlay);
-                    if(!sent)throw new InvalidOperationException();
-                    if(!closing && workshopOverlay==overlay){
-                        StopWallpaper();RememberEngineHome(item);Save();
-                    }
+                    if(!await SelectEngine(item,()=>workshopOverlay!=overlay))throw new InvalidOperationException();
                 }else throw new InvalidOperationException();
                 // A slow video or engine response must never close a newer preview.
                 if(!closing && workshopOverlay==overlay)DismissWorkshop();
