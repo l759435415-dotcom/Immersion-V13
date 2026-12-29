@@ -99,7 +99,7 @@ namespace Immersion {
             foreach(var before in old){
                 LiveApp now;
                 if(!fresh.TryGetValue(before.Key,out now))continue;
-                if(before.Window==now.Window)now.Icon=before.Icon;
+                if(before.Window==now.Window && before.Pid==now.Pid && now.Icon==null)now.Icon=before.Icon;
                 ordered.Add(now);fresh.Remove(before.Key);
             }
             ordered.AddRange(current.Where(x=>fresh.ContainsKey(x.Key)));

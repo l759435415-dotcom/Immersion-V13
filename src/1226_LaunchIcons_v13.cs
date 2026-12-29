@@ -168,7 +168,7 @@ namespace Immersion {
                 if(busy)return;
                 busy=true;
             }
-            var thread=new Thread(Extract){IsBackground=true};
+            var thread=new Thread(Extract){IsBackground=true,Priority=ThreadPriority.BelowNormal};
             thread.SetApartmentState(ApartmentState.STA);
             thread.Start();
         }

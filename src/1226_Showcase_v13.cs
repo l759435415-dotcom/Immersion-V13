@@ -10,7 +10,7 @@ namespace Immersion {
     internal partial class Main {
         // Stationary grain on the glass only. Never sample or blur the foreground UI.
         // Do not rasterize home/launcher artwork on the login path.
-        static Brush frostGrain,feather,tabFeather,cardFeather,padFeather;
+        static Brush frostGrain,feather,tabFeather,cardFeather;
         static Brush FrostGrain {get{return frostGrain??(frostGrain=Grain());}}
         static Brush Grain(){
             const int size=192;
@@ -29,11 +29,11 @@ namespace Immersion {
             tile.Freeze();return tile;
         }
         readonly System.Collections.Generic.Dictionary<int,Brush> diffusion=new System.Collections.Generic.Dictionary<int,Brush>();
-        Brush DiffuseImage(){
+        Brush DiffuseImage(ImageSource source=null){
             int sourceId=skyId>0?skyId:1; // Widgets may appear before the main window.
             Brush cached;
             if(diffusion.TryGetValue(sourceId,out cached))return cached;
-            var picture=new Image{Width=360,Height=204,Source=lib.Items[sourceId-1].Load(360),
+            var picture=new Image{Width=360,Height=204,Source=source??lib.Items[sourceId-1].Load(360),
                 Stretch=Stretch.UniformToFill,Effect=new BlurEffect{Radius=17,KernelType=KernelType.Gaussian,RenderingBias=RenderingBias.Quality}};
             picture.Measure(new Size(360,204));picture.Arrange(new Rect(0,0,360,204));picture.UpdateLayout();
             var map=new System.Windows.Media.Imaging.RenderTargetBitmap(360,204,96,96,PixelFormats.Pbgra32);
@@ -45,24 +45,6 @@ namespace Immersion {
         static Brush Feather {get{return feather??(feather=EdgeMask(596,226,16,32));}}
         static Brush TabFeather {get{return tabFeather??(tabFeather=EdgeMask(412,52,26,16));}}
         static Brush CardFeather {get{return cardFeather??(cardFeather=EdgeMask(304,158,24,31));}}
-        static Brush PadFeather {get{return padFeather??(padFeather=EdgeMask(450,270,16,36));}}
-        internal void FrostLaunchpad(Grid host){
-            var baseLayer=UI.Box("#E224354E",32,null);
-            host.Children.Add(baseLayer);
-            var shell=UI.Box("#00000000",32,null);
-            MatteFinish(host,shell);
-            var contrast=UI.Box("#00000000",32,null);
-            contrast.IsHitTestVisible=false;
-            contrast.Background=Gradient(115,"#4220395A","#65101C39","#4F14203B","#4D25293D");
-            host.Children.Add(contrast);
-            var edge=new Border{CornerRadius=new CornerRadius(32),OpacityMask=PadFeather,
-                Background=Gradient(118,"#83EDF9FF","#56BEDFFF","#69F2F6FF","#40BDD6F7","#70D8EBFF"),
-                IsHitTestVisible=false};
-            host.Children.Add(edge);
-            host.Children.Add(new Border{CornerRadius=new CornerRadius(32),OpacityMask=PadFeather,
-                Background=FrostGrain,Opacity=.58,BorderThickness=new Thickness(1),
-                BorderBrush=Gradient(110,"#ADF5FAFF","#55E4F5FF","#8CE9F9FF"),IsHitTestVisible=false});
-        }
         static Brush EdgeMask(int w,int h,double radius,double reach){
             var pixels=new byte[w*h*4];
             for(int y=0;y<h;y++)for(int x=0;x<w;x++){
@@ -146,7 +128,7 @@ namespace Immersion {
             // The visual keeps its own source during crossfade. Retain only the
             // current image and the next one instead of twelve decoded bitmaps.
             foreach(var item in homeItems)
-                if(item!=following && item!=homeItems[index])item.ReleasePreview();
+                if(item!=following && item!=homeItems[index])item.ReleasePreview(false);
             if(following.Video || following.Id==0)return;
             System.Threading.Tasks.Task.Run(delegate{try{following.QuickView();}catch{}});
         }
@@ -195,7 +177,7 @@ namespace Immersion {
                 update();
             }else{state.Text="静态预览";light.Background=UI.B("#AFDFFF");}
             if(detail){
-                var back=UI.Btn("‹   返回列表",delegate{Go(returnPage);},false,110);
+                var back=UI.Btn("‹   返回列表",delegate{Go(1);},false,110);
                 back.Background=UI.B("#9627334D");back.HorizontalAlignment=HorizontalAlignment.Left;back.VerticalAlignment=VerticalAlignment.Bottom;
                 UI.Space(back,18,0,0,18);stage.Children.Add(back);
             }
@@ -212,7 +194,7 @@ namespace Immersion {
                 if(item.Origin!=null)item.Starred=lib.WorkshopStars.Contains(item.Origin.Id);
                 var icon=Glyph(heart,18,item.Starred?"#FFACCC":"#FFFFFF");
                 if(item.Starred)icon.Fill=UI.B("#FFACCC");
-                fav.Content=icon;fav.ToolTip=item.Starred?"取消收藏":"加入我的壁纸";
+                fav.Content=icon;fav.ToolTip=item.Starred?"取消收藏":"加入收藏";
             };
             fav.Click+=delegate{
                 item.Starred=!item.Starred;

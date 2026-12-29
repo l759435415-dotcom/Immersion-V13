@@ -214,7 +214,7 @@ namespace Immersion {
     }
 
     internal sealed class LoginState {
-        internal bool Dock,Clock,Island,Clear,Icons;
+        internal bool Dock,Clock,Island,Clear,Icons,Translucent;
         internal BarMode Mode;
         internal string Wallpaper;
         internal void Read(string value){
@@ -223,6 +223,7 @@ namespace Immersion {
                 case "clock":Clock=true;break;
                 case "island":Island=true;break;
                 case "clear":Clear=true;break;
+                case "translucent":Translucent=true;break;
                 case "icons":Icons=true;break;
                 case "auto":Mode=BarMode.Auto;break;
                 case "hidden":Mode=BarMode.Hidden;break;
@@ -234,6 +235,7 @@ namespace Immersion {
             if(Clock)lines.Add("@clock");
             if(Island)lines.Add("@island");
             if(Clear)lines.Add("@clear");
+            if(Translucent)lines.Add("@translucent");
             if(Icons)lines.Add("@icons");
             if(Mode!=BarMode.Normal)lines.Add(Mode==BarMode.Auto?"@auto":"@hidden");
             if(!String.IsNullOrEmpty(Wallpaper))lines.Add("@wall="+Wallpaper);
@@ -319,8 +321,8 @@ namespace Immersion {
                 return;
             }
             if(taskSheet!=null)DismissTaskSheet();
-            Hide();Clear();refreshHome=null;
-            foreach(var item in lib.Items)item.ReleasePreview();
+            Hide();Clear();
+            ReleaseThumbnails();
             foreach(var item in workshop)item.Thumb=null;
         }
         void CaptureLogin(){
@@ -380,6 +382,25 @@ namespace Immersion {
             var scene=await Task.Run(()=>SteamWallpaper.RestoreMedia(path));
             if(scene!=null && !closing && loginEnabled && applied==null)await RestoreWallpaper(scene,null);
         }
+        // Only an explicit choice in Immersion authorizes activation. A running
+        // worker, or a legacy @clear flag, cannot opt the user in.
+        bool WantsTransparency(bool atLogin){
+            return atLogin && !testing && loginEnabled && lib.Login.Translucent &&
+                !closing && !exitRequested && !backgroundTouched;
+        }
+        async void RestoreTransparency(bool atLogin){
+            try{
+                bool ok=await TranslucentTB.RestoreAsync(()=>WantsTransparency(atLogin),
+                    ()=>FindWindow("Shell_TrayWnd",null)!=IntPtr.Zero,
+                    ()=>TaskbarSession.ExternalBackground,StartBackground,Task.Delay);
+                if(!WantsTransparency(atLogin))return;
+                if(taskSheet!=null)CheckBackground();
+                if(!ok && tray!=null){
+                    string note=tray.Text.StartsWith("沉浸 · 未恢复 ")?tray.Text+"、":"沉浸 · 未恢复 ";
+                    if(note.Length<58)tray.Text=note+"任务栏透明";
+                }
+            }catch(Exception){/* A Store activation error must not block other widgets. */}
+        }
         async void RestoreSession(Task<System.Windows.Media.Imaging.BitmapSource> warm,bool atLogin){
             var state=lib.Login;
             var failed=new List<string>();
@@ -387,6 +408,7 @@ namespace Immersion {
                 tools.SetDockMode(state.Mode);
                 if(state.Dock)try{tools.OpenBar(testing,pendingDock);}catch{failed.Add("Dock");}
                 pendingDock=null;
+                if(WantsTransparency(atLogin))RestoreTransparency(atLogin);
                 Task wallpaper=null;
                 if(!testing && state.Wallpaper!=null && applied==null){
                     var scene=lib.Items.FirstOrDefault(s=>s.Key==state.Wallpaper);

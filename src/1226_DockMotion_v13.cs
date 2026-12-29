@@ -99,19 +99,26 @@ namespace Immersion {
         }
         internal bool SetPose(double x,double dt){
             bool settled=true;
+            double blend=DockMath.Smooth(0,1,dt);
             foreach(var entry in motion){
+                if((x<0 || Math.Abs(x-entry.Center)>=155) && entry.Side.X==0 &&
+                    entry.Zoom.ScaleX==1 && entry.Rise.Y==0)continue;
                 double scale,lift;
                 DockMath.Sample(x,entry.Center,out scale,out lift);
                 double target=DockMath.SideShift(x,entry.Center);
-                double shift=DockMath.Smooth(entry.Side.X,target,dt);
-                if(Math.Abs(shift-target)<.012)entry.Side.X=target;
-                else{entry.Side.X=shift;settled=false;}
-                double current=DockMath.Smooth(entry.Zoom.ScaleX,scale,dt);
+                double side=entry.Side.X,zoom=entry.Zoom.ScaleX;
+                double shift=side+(target-side)*blend;
+                if(Math.Abs(shift-target)<.012)shift=target;
+                else settled=false;
+                if(side!=shift)entry.Side.X=shift;
+                if(zoom==scale && entry.Rise.Y==-lift)continue;
+                double current=zoom+(scale-zoom)*blend;
                 if(Math.Abs(current-scale)<.0005){
                     entry.Zoom.ScaleX=entry.Zoom.ScaleY=scale;entry.Rise.Y=-lift;
                 }else{
                     entry.Zoom.ScaleX=entry.Zoom.ScaleY=current;
-                    entry.Rise.Y=DockMath.Smooth(entry.Rise.Y,-lift,dt);
+                    double y=entry.Rise.Y;
+                    entry.Rise.Y=y+(-lift-y)*blend;
                     settled=false;
                 }
             }

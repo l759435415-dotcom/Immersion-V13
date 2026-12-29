@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Globalization;
 using System.Linq;
 using System.Reflection;
 using System.Windows;
@@ -18,6 +19,8 @@ namespace Immersion {
         public string FileName, Title, Category;
         public bool Video, Starred;
         BitmapSource thumb;
+        Task<BitmapSource> loadingThumb;
+        static readonly System.Threading.SemaphoreSlim decoders=new System.Threading.SemaphoreSlim(2);
         BitmapSource showcase;
         WeakReference<BitmapSource> fullImage;
         internal BitmapSource QuickView(){
@@ -26,9 +29,27 @@ namespace Immersion {
                 return showcase;
             }
         }
-        internal void ReleasePreview(){
+        internal void ReleasePreview(bool releaseThumbnail=true){
             System.Threading.Interlocked.Exchange(ref showcase,null);
-            thumb=null;
+            if(releaseThumbnail){thumb=null;loadingThumb=null;}
+        }
+        // UI-thread cache. Only the decode runs on a worker. Re-entering a tab shares the same job.
+        internal BitmapSource Thumbnail {get{return thumb;}}
+        internal Task<BitmapSource> LoadThumbnail(System.Threading.CancellationToken lifetime){
+            if(thumb!=null)return Task.FromResult(thumb);
+            if(loadingThumb==null)loadingThumb=DecodeThumbnail(lifetime);
+            return loadingThumb;
+        }
+        async Task<BitmapSource> DecodeThumbnail(System.Threading.CancellationToken lifetime){
+            await decoders.WaitAsync(lifetime);
+            try{
+                var image=await Task.Run(()=>Decode(520),lifetime);
+                lifetime.ThrowIfCancellationRequested();
+                return thumb=image;
+            }finally{
+                decoders.Release();
+                if(!lifetime.IsCancellationRequested)loadingThumb=null;
+            }
         }
         public string Key { get { return Id>0 ? "@"+Id : FileName; } }
         internal string Credit,PhotoSize;
@@ -36,6 +57,11 @@ namespace Immersion {
         public string Info { get { return Credit ?? (Video ? "本地视频" : Id>0 ? "2560 × 1440   ·   动态壁纸" : "本地图片"); } }
         public BitmapSource Load(int width) {
             if(width==520 && thumb!=null)return thumb;
+            var image=Decode(width);
+            if(width==520)thumb=image;
+            return image;
+        }
+        BitmapSource Decode(int width){
             // Reuse the frozen full-size preview without retaining a whole gallery in memory.
             BitmapSource ready;
             if(width==2560 && fullImage!=null && fullImage.TryGetTarget(out ready))return ready;
@@ -50,7 +76,6 @@ namespace Immersion {
                 bmp.StreamSource=stream;
                 bmp.EndInit();
                 bmp.Freeze();
-                if(width==520)thumb=bmp;
                 if(width==2560)fullImage=new WeakReference<BitmapSource>(bmp);
                 return bmp;
             }
@@ -66,6 +91,18 @@ namespace Immersion {
         public readonly string Folder;
         public bool Effects=true;
         internal int DockAlign; // -1 left, 0 center, 1 right
+        internal bool DockLocked,ClockLocked;
+        // Null coordinates follow the preset alignment and taskbar instead of a fixed pixel offset.
+        internal double? DockX,DockY,ClockX,ClockY;
+        static double? Coordinate(string line){
+            double value;
+            if(double.TryParse(line.Substring(line.IndexOf('=')+1),NumberStyles.Float,
+                CultureInfo.InvariantCulture,out value) && Math.Abs(value)<1000000)return value;
+            return null;
+        }
+        static void WriteCoordinate(List<string> lines,string key,double? value){
+            if(value.HasValue)lines.Add(key+"="+value.Value.ToString("R",CultureInfo.InvariantCulture));
+        }
         public string Warning;
         internal readonly LoginState Login=new LoginState();
         public Library(string folder,bool background=false) {
@@ -97,6 +134,12 @@ namespace Immersion {
                     if(line=="-fx") Effects=false;
                     if(line=="dock-left")DockAlign=-1;
                     if(line=="dock-right")DockAlign=1;
+                    if(line=="dock-locked")DockLocked=true;
+                    if(line=="clock-locked")ClockLocked=true;
+                    if(line.StartsWith("dock-x=",StringComparison.Ordinal))DockX=Coordinate(line);
+                    if(line.StartsWith("dock-y=",StringComparison.Ordinal))DockY=Coordinate(line);
+                    if(line.StartsWith("clock-x=",StringComparison.Ordinal))ClockX=Coordinate(line);
+                    if(line.StartsWith("clock-y=",StringComparison.Ordinal))ClockY=Coordinate(line);
                 }
             } catch(Exception) {Warning="有些本地项目读取失败，请检查文件路径。";}
         }
@@ -128,6 +171,12 @@ namespace Immersion {
 
             if(!Effects)lines.Add("-fx");
             if(DockAlign!=0)lines.Add(DockAlign<0?"dock-left":"dock-right");
+            if(DockLocked)lines.Add("dock-locked");
+            if(ClockLocked)lines.Add("clock-locked");
+            WriteCoordinate(lines,"dock-x",DockX);
+            WriteCoordinate(lines,"dock-y",DockY);
+            WriteCoordinate(lines,"clock-x",ClockX);
+            WriteCoordinate(lines,"clock-y",ClockY);
             Login.Write(lines);
             Directory.CreateDirectory(Folder);
             string file=Path.Combine(Folder,"library.txt");
@@ -284,7 +333,7 @@ namespace Immersion {
                     if(desktopVideo && !stopped){InvalidateMeasure();InvalidateArrange();}
                     videoReady.TrySetResult(true);
                 };
-                video.MediaEnded+=delegate {if(!stopped){Loops++;video.Position=TimeSpan.Zero;video.Play();}};
+                video.MediaEnded+=delegate {if(!stopped){Loops++;video.Position=TimeSpan.Zero;if(playing)video.Play();}};
                 video.MediaFailed+=delegate {videoReady.TrySetResult(false);if(!stopped)error("视频解码失败，请换用 H.264 编码的 MP4。");};
                 Children.Add(video);
                 video.Source=new Uri(scene.FileName);
@@ -317,6 +366,10 @@ namespace Immersion {
             var fade=new System.Windows.Media.Animation.DoubleAnimation(0,1,TimeSpan.FromMilliseconds(185));
             fade.Completed+=delegate{if(!stopped)Children.Remove(old);};
             photo.BeginAnimation(OpacityProperty,fade);
+        }
+        internal void Park(){
+            if(video!=null)video.UnloadedBehavior=MediaState.Manual;
+            Play(false);
         }
         public void Play(bool play){
             playing=play;

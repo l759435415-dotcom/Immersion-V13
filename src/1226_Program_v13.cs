@@ -9,7 +9,7 @@ using System.Threading.Tasks;
 
 [assembly: AssemblyTitle("Immersion")]
 [assembly: AssemblyProduct("Immersion")]
-[assembly: AssemblyVersion("13.0.3.0")]
+[assembly: AssemblyVersion("13.0.4.0")]
 
 namespace Immersion {
     internal partial class Main {
@@ -35,10 +35,10 @@ namespace Immersion {
                         previous=x;
                         if(ms>=SlideMs+180){
                             if(Math.Abs(x-Step)>.01 || mid<3)throw new Exception("missing slide");
-                            Go(3);phase=2;clock.Restart();
+                            Go(ToolsPage);phase=2;clock.Restart();
                         }
                     }else if(phase==2 && ms>SlideMs*.34){
-                        if(x<=100 || x>=300)throw new Exception("expected mid-flight");
+                        if(x<=Step || x>=Step*ToolsPage)throw new Exception("expected mid-flight");
                         Go(0);phase=3;clock.Restart();
                     }else if(phase==3 && ms>=SlideMs+200){
                         if(Math.Abs(x)>.01)throw new Exception("failed to settle");
@@ -108,6 +108,34 @@ namespace Immersion {
             if(lib.Effects!=before || loginEnabled)throw new Exception("Preferences restore");
             File.WriteAllText(Path.Combine(folder,"1226_PreferencesTest_v13.txt"),"PASS: overlay, cancel both toggles, save effects, restore and reopen");
         }
+        void TestBuiltIns(string folder){
+            if(tabs.Length!=3 || navigation.Width!=3*Step || page!=1)
+                throw new Exception("Navigation layout");
+            var demo=new WorkshopItem{Id="123456",Title="Workshop",Type="图片",
+                Rating=WorkshopRating.Everyone,ImagePath=lib.Items.Last().FileName};
+            workshop.Add(demo);
+            Func<System.Windows.Controls.Panel> panel=()=> (System.Windows.Controls.Panel)workshopViewport.Content;
+            Func<Scene[]> scenes=()=>panel().Children.OfType<FrameworkElement>().Select(e=>e.Tag).OfType<Scene>().ToArray();
+            var built=lib.Items.Where(t=>t.Id>0).ToArray();
+            var local=lib.Items.Last();
+            Draw();
+            if(!scenes().SequenceEqual(new[]{local}.Concat(built)) ||
+                ((FrameworkElement)panel().Children[2]).Tag!=demo || panel().Children.Count!=15)
+                throw new Exception("All: imported, Workshop, then each built-in exactly once");
+            filter=BuiltInTab;Draw();Snapshot(folder,"BuiltIn");
+            if(!scenes().SequenceEqual(built) || panel().Children.Count!=12 || steamEntry!=null)
+                throw new Exception("Built-in filter");
+            search.Text=built[0].Title;
+            if(scenes().Single()!=built[0] || panel().Children.Count!=1)throw new Exception("Built-in search");
+            search.Text="__no_match__";
+            if(scenes().Length!=0 || panel().Children.Count!=1)throw new Exception("Empty search");
+            search.Clear();
+            filter="收藏";Draw();
+            if(scenes().Single()!=lib.Items[1])throw new Exception("Built-in favorite");
+            filter="图片";Draw();
+            if(scenes().Single()!=local)throw new Exception("Imported images");
+            workshop.Remove(demo);Go(1);
+        }
         public void Test(string folder) {
             TestLoginPreferences(folder);
             if(lib.Items.Count!=12)throw new Exception("expected twelve scenes");
@@ -118,13 +146,13 @@ namespace Immersion {
             }
             Snapshot(folder,"Home");
             TestPreferences(folder);
-            for(int i=1;i<4;i++){
+            for(int i=1;i<tabs.Length;i++){
                 Go(i);Snapshot(folder,"Tab"+i);
             }
             Go(0);Move(-1);if(index!=lib.Items.Count-1)throw new Exception("previous");
             Move(1);if(index!=0)throw new Exception("next");
             search.Text="极光";
-            if(page!=2 || !Matches(lib.Items[1].Title) || Matches(lib.Items[2].Title))throw new Exception("search");
+            if(page!=1 || !Matches(lib.Items[1].Title) || Matches(lib.Items[2].Title))throw new Exception("search");
             Go(1);
             var copy=Path.Combine(folder,"1226_Home_v13.png");
             Import(new[]{copy,copy});
@@ -132,6 +160,7 @@ namespace Immersion {
             lib.Items[1].Starred=true;lib.Effects=false;Save();
             var read=new Library(folder);
             if(read.Items.Count!=13 || !read.Items[1].Starred || read.Effects)throw new Exception("persistence");
+            TestBuiltIns(folder);
             lib.Effects=true;
             TaskbarTest(folder);
             TestDock(folder);
@@ -190,9 +219,9 @@ namespace Immersion {
                     }
                     if(enabled)window.StartSession(warm,login);
                     if(!test)window.Dispatcher.BeginInvoke(new Action(()=>window.CheckRelease(false)));
-                    if(login)return app.Run();
                     if(test)ConfigureTest(window,app,folder,args);
-                    return app.Run(window);
+                    try{return login?app.Run():app.Run(window);}
+                    finally{window.FinishBackground();}
                 }
             }catch(Exception e){
                 if(test)File.WriteAllText(Path.Combine(folder,"1226_failure_v13.txt"),e.ToString());

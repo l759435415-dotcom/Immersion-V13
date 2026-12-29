@@ -23,7 +23,7 @@ namespace Immersion {
         readonly bool test;
         readonly int capacity;
         int offset;
-        bool dragged,manualHeight;
+        bool moving;
         internal BarMode Mode {get;private set;}
         internal Launchpad pad;
         internal readonly LaunchIcons Shortcuts;
@@ -42,18 +42,7 @@ namespace Immersion {
             AllowsTransparency=true;Background=Brushes.Transparent;
             FontFamily=new FontFamily("Microsoft YaHei UI");
             var container=new Grid{Margin=new Thickness(14,24,14,12)};
-            var shadow=UI.Box("#AF050E23",25,null);
-            shadow.Effect=new DropShadowEffect{BlurRadius=18,ShadowDepth=3,Opacity=.48,Color=Colors.Black};
-            container.Children.Add(shadow);
-            var well=UI.Box("#BB11192B",25,null);
-            well.Background=Blend("#B151617D","#97243656","#A1091230","#B0203153");
-            well.BorderThickness=new Thickness(1.45);
-            well.BorderBrush=Blend("#F2E6F5FF","#6081B3EA","#517FA3D7","#B8B1D9FF");
-            container.Children.Add(well);
-            var lip=UI.Box("#00000000",23,null);lip.Margin=new Thickness(2);
-            lip.BorderThickness=new Thickness(1);
-            lip.BorderBrush=Blend("#5881BAFF","#00FFFFFF","#405678AF");
-            container.Children.Add(lip);
+            container.Children.Add(ClearGlass.Frame(25));
             Row.Height=66;Row.Margin=new Thickness(10,0,10,0);
             // Keep pointer tracking continuous in the temporary gaps between moving icons.
             Row.Background=Brushes.Transparent;
@@ -61,10 +50,7 @@ namespace Immersion {
             Row.MouseMove+=delegate(object o,MouseEventArgs e){if(!test)Track(e.GetPosition(Row).X);};
             Row.MouseLeave+=delegate{if(!test)Track(-1);};
             container.MouseLeftButtonDown+=delegate(object o,MouseButtonEventArgs e){
-                if(e.LeftButton==MouseButtonState.Pressed){
-                    dragged=true;manualHeight=Mode==BarMode.Normal;
-                    DragMove();Position();Locate();
-                }
+                if(e.LeftButton==MouseButtonState.Pressed)MoveByMouse(DragMove);
             };
             PreviewMouseWheel+=delegate(object o,MouseWheelEventArgs e){
                 if(active.Count>capacity){Page(e.Delta<0?1:-1);e.Handled=true;}
@@ -72,18 +58,36 @@ namespace Immersion {
             PreviewKeyDown+=delegate(object o,KeyEventArgs e){if(e.Key==Key.Escape)ClosePopup();};
             Loaded+=delegate{
                 Position();Locate();BeginWatching();
-                if(!test){SystemParameters.StaticPropertyChanged+=OnDesktopGeometry;Shortcuts.Start();}
+                if(!test){
+                    SystemParameters.StaticPropertyChanged+=OnDesktopGeometry;
+                    Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle,
+                        new Action(delegate{if(!finished)Shortcuts.Start();}));
+                }
             };
             SizeChanged+=delegate{if(IsLoaded){Position();Locate();}};
-            Closed+=delegate{if(!test)SystemParameters.StaticPropertyChanged-=OnDesktopGeometry;finished=true;refresh.Stop();StopTracking();ClosePopup();Shortcuts.Dispose();};
+            Closing+=delegate{EndWatching();};
+            Closed+=delegate{if(!test)SystemParameters.StaticPropertyChanged-=OnDesktopGeometry;StopTracking();ClosePopup();Shortcuts.Dispose();};
             Build();
+        }
+        internal void MoveByMouse(Action drag){
+            if(library.DockLocked || moving)return;
+            var start=new Point(Left,Top);
+            moving=true;
+            try{drag();}finally{moving=false;}
+            if(finished)return;
+            bool horizontal=!library.DockLocked && Left!=start.X;
+            bool vertical=!library.DockLocked && Mode==BarMode.Normal && Top!=start.Y;
+            if(horizontal)library.DockX=Left;
+            if(vertical)library.DockY=Top;
+            Position();Locate();
+            if(horizontal || vertical)saveLibrary();
         }
         internal void SetBarMode(BarMode value){
             if(Mode==value)return;
             bool targetChanged=(Mode==BarMode.Normal)!=(value==BarMode.Normal);
             Mode=value;
             if(!targetChanged)return;
-            manualHeight=false;
+            library.DockY=null;
             if(IsLoaded){Position();Locate();}
         }
         void OnDesktopGeometry(object sender,System.ComponentModel.PropertyChangedEventArgs e){
@@ -121,15 +125,25 @@ namespace Immersion {
             return area.Left+(alignment<0?0:alignment>0?free:Math.Round(free/2));
         }
         internal void ApplyAlignment(){
-            dragged=false;
+            RefreshPositionLock();
             if(IsLoaded){Position();Locate();}
         }
+        internal void RefreshPositionLock(){
+            foreach(var divider in Row.Children.OfType<Border>()){
+                divider.Cursor=library.DockLocked?Cursors.Arrow:Cursors.SizeAll;
+                divider.ToolTip=library.DockLocked?"Dock 位置已锁定":"拖动 Dock";
+            }
+        }
         void Position(){
+            if(moving)return;
             if(test){Left=-5000;Top=-5000;return;}
             Rect work=SystemParameters.WorkArea;
-            if(!dragged)Left=DockLeft(work,ActualWidth,library.DockAlign);
-            else Left=Math.Max(work.Left,Math.Min(Left,work.Right-ActualWidth));
-            if(!manualHeight){
+            // A locked preset still tracks the center/edge when the number of icons changes.
+            Left=library.DockX.HasValue?Math.Max(work.Left,Math.Min(library.DockX.Value,work.Right-ActualWidth)):
+                DockLeft(work,ActualWidth,library.DockAlign);
+            if(Mode==BarMode.Normal && library.DockY.HasValue){
+                Top=Math.Max(work.Top,Math.Min(library.DockY.Value,work.Bottom-ActualHeight));
+            }else{
                 var padding=((FrameworkElement)Content).Margin.Bottom;
                 double bottom=SystemParameters.PrimaryScreenHeight;
                 double anchor=Mode==BarMode.Normal?NormalBottom(work,bottom):bottom;
@@ -155,22 +169,7 @@ namespace Immersion {
             tile.BorderThickness=new Thickness(.65);tile.BorderBrush=UI.B("#66DEEFFF");
             tile.Background=Blend(top,bottom);return tile;
         }
-        static FrameworkElement Rocket(){
-            var surface=new Canvas{Width=32,Height=32,RenderTransformOrigin=new Point(.5,.5),
-                RenderTransform=new RotateTransform(37)};
-            Action<string,Brush> layer=delegate(string path,Brush brush){
-                surface.Children.Add(new Vector{Data=Geometry.Parse(path),Fill=brush,Stretch=Stretch.None});
-            };
-            layer("M12.5 22 Q11 26 16 31 Q21 26 19.5 22 Z",Blend("#FFF4A0","#FF7C3F"));
-            layer("M14.7 22 Q14 25 16 28 Q18 25 17.3 22 Z",Brushes.White);
-            layer("M11 13 Q5 17 6 24 L13 21 L19 21 L26 24 Q27 17 21 13 Z",Blend("#B6F1FF","#5188F4"));
-            layer("M16 1 Q8 8 11 21 Q16 23 21 21 Q24 8 16 1 Z",Blend("#FFFFFF","#E7F5FF","#B8D3FF"));
-            layer("M16 1 Q21 11 17.5 21.7 L21 21 Q24 8 16 1 Z",UI.B("#79A1C4F3"));
-            layer("M13 12 A3 3 0 1 1 19 12 A3 3 0 1 1 13 12",UI.B("#1C386B"));
-            layer("M14 12 A2 2 0 1 1 18 12 A2 2 0 1 1 14 12",Blend("#2EA9FF","#ADFBFF"));
-            layer("M12 21 Q16 22 20 21 L19 23 H13 Z",UI.B("#7290CE"));
-            return Tile(surface,"#424D72","#111832");
-        }
+        static FrameworkElement Rocket(){return ActionGlyph(0);}
         static FrameworkElement AppsGrid(){
             return Shape("M0 0 H11 V11 H0 Z M12.5 0 H23.5 V11 H12.5 Z M0 12.5 H11 V23.5 H0 Z M12.5 12.5 H23.5 V23.5 H12.5 Z",32,Blend("#65DCFF","#0585FF"),false);
         }
@@ -213,6 +212,7 @@ namespace Immersion {
         Button Slot(FrameworkElement glyph,string label,Action action) {
             var b=new Button{Width=50,Height=64,Cursor=Cursors.Hand,Background=Brushes.Transparent,BorderThickness=new Thickness(0),ToolTip=label};
             ToolTipService.SetInitialShowDelay(b,300);
+            System.Windows.Automation.AutomationProperties.SetName(b,label);
             ToolTipService.SetPlacement(b,PlacementMode.Top);
             var template=new ControlTemplate(typeof(Button));
             var holder=new FrameworkElementFactory(typeof(Border));
@@ -233,17 +233,20 @@ namespace Immersion {
             motion.Add(new Motion(b,graphic));return b;
         }
         void Divider(){
-            var handle=UI.Box("#00000000",0,null);handle.Width=16;handle.Height=54;handle.Cursor=Cursors.SizeAll;
+            var handle=UI.Box("#00000000",0,null);handle.Width=16;handle.Height=54;
             var rule=UI.Box("#00000000",1,null);rule.Width=1.2;rule.Height=48;
             rule.Background=Blend("#0077ABFF","#A8C3DCFF","#0077ABFF");handle.Child=rule;
-            handle.ToolTip="拖动 Dock";Row.Children.Add(handle);
+            Row.Children.Add(handle);RefreshPositionLock();
         }
         void ClosePopup(){
+            CloseSystemPanels();
             if(pad!=null)pad.Dismiss();
         }
         internal List<string> TestLinks;
         internal bool AnimateTest;
         void Search(){
+            CloseSystemPanels();
+            if(!test)Shortcuts.Start();
             if(pad!=null){pad.Toggle();return;}
             var panel=new Launchpad(this,library,saveLibrary,test?TestLinks:null,say);
             pad=panel;

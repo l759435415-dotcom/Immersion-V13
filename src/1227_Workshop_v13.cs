@@ -224,7 +224,8 @@ namespace Immersion {
             workshopDirty=false;
             if(workshopTimer!=null){workshopTimer.Stop();workshopTimer=null;}
             if(workshopCancel!=null){workshopCancel.Cancel();workshopCancel=null;}
-            workshopBusy=false;workshopScanned=false;workshopFailed=false;ResetWorkshopRating();
+            workshopBusy=false;workshopScanned=false;workshopFailed=false;
+            workshopDue=DateTime.MinValue;ResetWorkshopRating();
         }
         async void RefreshWorkshop(){
             if(testing || closing || page!=1 || filter==MotionBgsName || workshopBusy || workshopOverlay!=null ||
@@ -261,7 +262,7 @@ namespace Immersion {
                 if(token.IsCancellationRequested || closing || page!=1)return;
                 if(workshopOverlay!=null || filter==MotionBgsName || !IsVisible || WindowState==WindowState.Minimized){workshopDirty=true;return;}
                 FetchRatings(result);
-                bool changed=workshopFailed || !workshopScanned || workshop.Count!=result.Count || !workshop.Zip(result,(a,b)=>
+                bool changed=workshopFailed || workshop.Count!=result.Count || !workshop.Zip(result,(a,b)=>
                     a.Id==b.Id && a.Rating==b.Rating && a.Stamp==b.Stamp && a.Title==b.Title &&
                     a.Info==b.Info && a.VideoPath==b.VideoPath && a.ImagePath==b.ImagePath && a.EngineProject==b.EngineProject &&
                     a.Preview==b.Preview).All(x=>x);
@@ -269,7 +270,8 @@ namespace Immersion {
                 workshopScanned=true;workshopFailed=false;
                 if(changed)workshop=result;
                 workshopBusy=false;
-                if(changed || (workshop.Count==0 && workshopDue==DateTime.MinValue)){
+                if(changed || (workshop.Count==0 && workshopDue==DateTime.MinValue &&
+                    (filter=="Wallpaper Engine" || filter=="收藏"))){
                     double offset=workshopViewport==null?0:workshopViewport.VerticalOffset;
                     Draw();
                     if(offset>0 && workshopViewport!=null)workshopViewport.ScrollToVerticalOffset(offset);
@@ -338,10 +340,14 @@ namespace Immersion {
         }
         void WorkshopToolbar(Grid section){
             if(workshopTimer==null && !testing){
-                workshopTimer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(1)};
-                workshopTimer.Tick+=delegate{if(IsVisible && WindowState!=WindowState.Minimized)RefreshWorkshop();};
+                // A brief pass through this tab should not create watchers for every Steam library.
+                workshopTimer=new DispatcherTimer(DispatcherPriority.Background){Interval=TimeSpan.FromMilliseconds(140)};
+                workshopTimer.Tick+=delegate{
+                    if(workshopTimer==null)return;
+                    if(workshopTimer.Interval.TotalMilliseconds<1000)workshopTimer.Interval=TimeSpan.FromSeconds(1);
+                    if(IsVisible && WindowState!=WindowState.Minimized)RefreshWorkshop();
+                };
                 workshopTimer.Start();
-                RefreshWorkshop();
             }
             AddSteamEntry(section);
             if(workshopTab==null){SetRatingMenu(false);return;}

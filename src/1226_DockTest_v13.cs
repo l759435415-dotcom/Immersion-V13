@@ -29,7 +29,9 @@ namespace Immersion {
             var bar=tools.Dock;
             bar.UpdateLayout();
             var icons=bar.Icons;
-            if(icons.Children.Count!=0 || bar.Row.Children.Count!=3)throw new Exception("Unexpected fixed icons");
+            if(icons.Children.Count!=0 || bar.Row.Children.Count!=6 ||
+               bar.Row.Children[4]!=bar.TrayButton || bar.Row.Children[5]!=bar.CenterButton)
+                throw new Exception("Unexpected fixed icons");
             int startRequests=0;
             bar.TestStartMenu=delegate{startRequests++;};
             var start=(Button)bar.Row.Children[1];
@@ -59,6 +61,8 @@ namespace Immersion {
             var demo=new[]{"音乐","相册","笔记","画板","日历","文件","浏览器","邮件","设置","阅读"};
             var apps=demo.Select((s,i)=>new LiveApp{Name=s,Key=s,Window=new IntPtr(i+1)}).ToList();
             bar.SetApps(apps);bar.UpdateLayout();
+            if(bar.Row.Children.Count!=7 || bar.Row.Children[5]!=bar.TrayButton || bar.Row.Children[6]!=bar.CenterButton)
+                throw new Exception("Missing system actions after rebuilding Dock");
             var first=(Button)icons.Children[0];
             bar.SetApps(apps.AsEnumerable().Reverse().ToList());
             if(icons.Children[0]!=first)throw new Exception("Focus reordered Dock");

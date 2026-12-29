@@ -25,6 +25,7 @@ namespace Immersion {
         [DllImport("user32.dll")] static extern IntPtr WindowFromPhysicalPoint(Point p);
         [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent,IntPtr last,string cls,string title);
         [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+        [DllImport("user32.dll")] static extern bool IsWindow(IntPtr h);
         [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr h,int cmd);
         [DllImport("oleacc.dll")] static extern int AccessibleObjectFromWindow(IntPtr h,uint id,ref Guid iid,[MarshalAs(UnmanagedType.Interface)]out IAccessible obj);
         HwndSource source;
@@ -87,6 +88,8 @@ namespace Immersion {
                 Math.Abs(p.X-previous.X)<=GetSystemMetrics(36)/2 &&
                 Math.Abs(p.Y-previous.Y)<=GetSystemMetrics(37)/2;
             pending=false;
+            // Ordinary app clicks never need a shell lookup. Refresh stale handles after Explorer restarts.
+            if(target!=list && target!=host && target!=view && list!=IntPtr.Zero && IsWindow(list))return;
             if(!Locate())return;
             bool visible=IsWindowVisible(list);
             if(visible){

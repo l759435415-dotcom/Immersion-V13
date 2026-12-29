@@ -15,11 +15,15 @@ namespace Immersion {
     // Windows displays this still before Explorer and the video renderer are ready.
     // Keep two slots so a failed conversion never modifies the active wallpaper.
     internal sealed class LoginBackdrop {
-        readonly string folder,original,left,right;
+        readonly string folder,original,left,right,receipt;
         readonly Func<string> current;
         readonly Action<string> apply;
         readonly SemaphoreSlim gate=new SemaphoreSlim(1,1);
         int revision;
+        [ComImport,Guid("B92B56A9-8B55-4E14-9A89-0199BBB6F93B"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface IDesktopWallpaper {
+            void SetWallpaper([MarshalAs(UnmanagedType.LPWStr)] string monitor,[MarshalAs(UnmanagedType.LPWStr)] string file);
+        }
         [DllImport("user32.dll",EntryPoint="SystemParametersInfoW",CharSet=CharSet.Unicode,SetLastError=true)]
         static extern bool GetBackground(uint action,uint size,StringBuilder value,uint flags);
         [DllImport("user32.dll",EntryPoint="SystemParametersInfoW",CharSet=CharSet.Unicode,SetLastError=true)]
@@ -30,16 +34,62 @@ namespace Immersion {
             return path.ToString();
         }
         internal static void Set(string file){
+            // Let Explorer refresh its per-desktop image as well as the profile.
+            if(!String.IsNullOrEmpty(file)){
+                try{
+                    var type=Type.GetTypeFromCLSID(new Guid("C2CF3110-460E-4FC1-B9D0-8A1C0C9CC4BD"),true);
+                    var shell=(IDesktopWallpaper)Activator.CreateInstance(type);
+                    try{shell.SetWallpaper(null,file);}
+                    finally{Marshal.ReleaseComObject(shell);}
+                    return;
+                }catch(COMException){}catch(InvalidCastException){}
+            }
             if(!SetBackground(0x14,0,file,3))throw new IOException("Windows could not set the wallpaper.");
         }
         internal LoginBackdrop(string data,Func<string> read=null,Action<string> write=null){
             folder=Path.Combine(data,"LoginBackdrop");
             original=Path.Combine(folder,"original.txt");
+            receipt=Path.Combine(folder,"active-frame.txt");
             left=Path.Combine(folder,"frame-a.png");right=Path.Combine(folder,"frame-b.png");
             current=read??Read;apply=write??Set;
         }
         static bool Same(string a,string b){return String.Equals(a,b,StringComparison.OrdinalIgnoreCase);}
         bool Owns(string file){return Same(file,left)||Same(file,right);}
+        static string Stamp(string path){
+            var file=new FileInfo(path);
+            return file.FullName+"|"+file.Length+"|"+file.LastWriteTimeUtc.Ticks;
+        }
+        static string Source(Scene scene){
+            if(scene.Id>0)return "resource:"+scene.Id+"|"+typeof(Scene).Module.ModuleVersionId;
+            return Stamp(scene.Origin!=null && scene.Origin.EngineProject!=null?scene.Origin.Preview:scene.FileName);
+        }
+        static string Token(string source,string frame){
+            using(var hash=System.Security.Cryptography.SHA256.Create())
+                return Convert.ToBase64String(hash.ComputeHash(Encoding.UTF8.GetBytes(source+"|"+Stamp(frame))));
+        }
+        bool Matches(string source,string frame){
+            return Owns(frame) && File.Exists(frame) && File.Exists(receipt) &&
+                File.ReadAllText(receipt)==Token(source,frame);
+        }
+        async Task<bool> ApplyChecked(string path,string previous,int request){
+            // Shell updates can finish asynchronously. Never fight a manual change.
+            for(int attempt=0;attempt<2;attempt++){
+                if(request!=Volatile.Read(ref revision))return false;
+                string before=current();
+                if(Same(before,path))return true;
+                if(!Same(before,previous))return false;
+                apply(path);
+                for(int n=0;n<6;n++){
+                    await Task.Delay(100);
+                    if(request!=Volatile.Read(ref revision))return false;
+                    var actual=current();
+                    if(Same(actual,path)){
+                        if(n>=1)return true;
+                    }else if(!Same(actual,previous))return false;
+                }
+            }
+            return false;
+        }
         void Remember(string file){
             if(Owns(file)){
                 if(!File.Exists(original))throw new IOException("Missing original background.");
@@ -91,10 +141,16 @@ namespace Immersion {
                 }
             }
         }
-        internal Task<bool> Change(Scene scene){
+        internal Task<bool> Change(Scene scene){return Update(scene,false);}
+        internal Task<bool> Reconcile(Scene scene){return Update(scene,true);}
+        Task<bool> Update(Scene scene,bool restoring){
             int request=Interlocked.Increment(ref revision);
             return Task.Run(async delegate{
                 try{
+                    string initial=current();
+                    if(restoring && !Owns(initial))return true;
+                    string source=scene==null?null:Source(scene);
+                    if(restoring && Matches(source,initial))return true;
                     BitmapSource image=null;
                     if(scene!=null){
                         image=await Picture(scene);
@@ -104,6 +160,8 @@ namespace Immersion {
                     try{
                         if(request!=Volatile.Read(ref revision))return true;
                         string previous=current();
+                        if(restoring && !Owns(previous))return true;
+                        if(scene!=null && !Same(previous,initial) && !Owns(previous))return true;
                         if(scene==null){
                             if(!Owns(previous))return true; // Respect a manual change in Windows.
                             string restore=File.ReadAllText(original);
@@ -112,17 +170,26 @@ namespace Immersion {
                                 restore=Path.Combine(folder,Path.GetFileName(backup));
                                 if(!File.Exists(restore))throw new IOException();
                             }
-                            if(request==Volatile.Read(ref revision))apply(restore);
-                            return true;
+                            return await ApplyChecked(restore,previous,request) || request!=Volatile.Read(ref revision);
                         }
                         Directory.CreateDirectory(folder);
                         string next=Same(previous,left)?right:left;
                         var png=new PngBitmapEncoder();
                         png.Frames.Add(BitmapFrame.Create(image));
-                        using(var output=File.Create(next))png.Save(output);
+                        using(var output=new MemoryStream()){
+                            png.Save(output);
+                            if(request!=Volatile.Read(ref revision) || !Same(current(),previous))return true;
+                            if(restoring && File.Exists(previous) && new FileInfo(previous).Length==output.Length &&
+                                    File.ReadAllBytes(previous).SequenceEqual(output.ToArray())){
+                                File.WriteAllText(receipt,Token(source,previous));
+                                return true;
+                            }
+                            using(var file=File.Create(next))output.WriteTo(file);
+                        }
                         if(request!=Volatile.Read(ref revision) || !Same(current(),previous))return true;
                         Remember(previous);
-                        apply(next);
+                        if(!await ApplyChecked(next,previous,request))return request!=Volatile.Read(ref revision);
+                        File.WriteAllText(receipt,Token(source,next));
                         return true;
                     }finally{gate.Release();}
                 }catch(Exception){return request!=Volatile.Read(ref revision);}
@@ -164,6 +231,11 @@ namespace Immersion {
 
     internal partial class Main {
         LoginBackdrop backdrop;
+        Task<bool> pendingFrame;
+        internal void FinishBackground(){
+            // Do not abandon a newly saved selection during exit or self-update.
+            if(pendingFrame!=null && !pendingFrame.IsCompleted)pendingFrame.Wait(1800);
+        }
         Scene pendingVideo;
         int wallpaperChoice;
         string engineProject;
@@ -172,15 +244,16 @@ namespace Immersion {
             return item!=null && engineProject!=null &&
                 String.Equals(engineProject,item.EngineProject,StringComparison.OrdinalIgnoreCase);
         }
-        async void SyncBackground(Scene scene){
+        async void SyncBackground(Scene scene,bool restoringFrame=false){
             if(backdrop==null)return;
-            bool ok=await backdrop.Change(scene);
-            if(!ok && !closing)Notify(scene==null?"未能恢复原来的 Windows 背景。":"登录背景未能同步，已保留上次的画面。");
+            var task=pendingFrame=restoringFrame?backdrop.Reconcile(scene):backdrop.Change(scene);
+            bool ok=await task;
+            if(!ok && !closing && task==pendingFrame)Notify(scene==null?"未能恢复原来的 Windows 背景。":"登录背景未能同步，已保留上次的画面。");
         }
         async void CommitNative(Scene item,Task<bool> ready,int choice,bool fromLogin){
             if(!await ready || closing || choice!=wallpaperChoice || item!=applied)return;
             pendingVideo=null;
-            if(fromLogin)return;
+            if(fromLogin){SyncBackground(item,true);return;}
             ReleaseEngine();
             engineHome=null;lib.EngineHomeId=null;
             lib.Login.Wallpaper=item.Key;
@@ -215,6 +288,7 @@ namespace Immersion {
                     if(cancelled())return;
                     engineProject=item.EngineProject;
                     RememberEngineHome(item);
+                    SyncBackground(engineHome,true);
                     if(IsVisible && page==0 && !detail){ResetHome();Draw();}
                     return;
                 }

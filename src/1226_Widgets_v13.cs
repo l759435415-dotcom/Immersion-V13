@@ -13,6 +13,23 @@ using System.Runtime.InteropServices;
 using System.Windows.Interop;
 
 namespace Immersion {
+    internal static class ClearGlass {
+        // A single stroke within the original bounds. No outer shadow or bevel.
+        internal static Border Frame(double radius,UIElement content=null){
+            var shine=new LinearGradientBrush{StartPoint=new Point(0,.2),EndPoint=new Point(1,.95)};
+            shine.GradientStops.Add(new GradientStop(UI.B("#28FFFFFF").Color,0));
+            shine.GradientStops.Add(new GradientStop(UI.B("#0EFFFFFF").Color,.22));
+            shine.GradientStops.Add(new GradientStop(UI.B("#04FFFFFF").Color,.225));
+            shine.GradientStops.Add(new GradientStop(UI.B("#080F2524").Color,.65));
+            shine.GradientStops.Add(new GradientStop(UI.B("#13F6FFFF").Color,1));
+            shine.Freeze();
+            return new Border{CornerRadius=new CornerRadius(radius),Child=content,
+                Background=shine,BorderThickness=new Thickness(1.1),BorderBrush=UI.B("#C9EBFAF9")};
+        }
+        internal static DropShadowEffect TextContrast(){
+            return new DropShadowEffect{ShadowDepth=1,BlurRadius=3.5,Opacity=.9,Color=Color.FromRgb(9,22,27)};
+        }
+    }
     internal partial class Main {
         internal Grid WidgetGlass(int w,int h,int r,bool dark){
             var g=new Grid();
@@ -43,12 +60,10 @@ namespace Immersion {
             Width=w+36;Height=h+36;
             var work=SystemParameters.WorkArea;
             Left=test?-5000:work.Left+(work.Width-Width)/2;Top=test?-5000:work.Top+y-18;
-            Surface=((Main)Application.Current.MainWindow).WidgetGlass(w,h,radius,island);
+            Surface=new Grid();
+            Surface.Children.Add(ClearGlass.Frame(radius));
             Surface.Width=w;Surface.Height=h;Surface.VerticalAlignment=VerticalAlignment.Top;
             Surface.Margin=new Thickness(0,18,0,0);Content=Surface;
-            if(!island)Surface.MouseLeftButtonDown+=delegate(object sender,MouseButtonEventArgs e){
-                if(e.LeftButton==MouseButtonState.Pressed)DragMove();
-            };
             var menu=new ContextMenu();
             var close=new MenuItem{Header="关闭"+title};close.Click+=delegate{Close();};
             menu.Items.Add(close);Surface.ContextMenu=menu;
@@ -95,13 +110,56 @@ namespace Immersion {
     }
 
     internal sealed class TimeCard : Widget {
+        readonly Library data;
+        readonly Action savePosition;
         protected override void OnSourceInitialized(EventArgs e){
             base.OnSourceInitialized(e);
             DesktopLayer.Attach(this);
+            if(test)return;
+            RestorePosition();
+            SystemParameters.StaticPropertyChanged+=OnDisplayChanged;
+            Closed+=delegate{SystemParameters.StaticPropertyChanged-=OnDisplayChanged;};
+        }
+        void OnDisplayChanged(object sender,System.ComponentModel.PropertyChangedEventArgs e){
+            if(e.PropertyName.StartsWith("VirtualScreen",StringComparison.Ordinal) ||
+                e.PropertyName=="PrimaryScreenWidth" || e.PropertyName=="PrimaryScreenHeight")
+                Dispatcher.BeginInvoke(new Action(delegate{if(IsVisible)RestorePosition();}));
+        }
+        void RestorePosition(){
+            if(!data.ClockX.HasValue || !data.ClockY.HasValue)return;
+            var p=VisiblePosition(data.ClockX.Value,data.ClockY.Value);
+            Left=p.X;Top=p.Y;
+        }
+        Point VisiblePosition(double x,double y){
+            // Use the screen nearest the saved center, including monitors to the left of the primary.
+            var target=PresentationSource.FromVisual(this).CompositionTarget;
+            var center=target.TransformToDevice.Transform(new Point(x+Width/2,y+Height/2));
+            // The taskbar can still occupy the work area before its login mode has been restored.
+            var area=System.Windows.Forms.Screen.FromPoint(
+                new System.Drawing.Point((int)center.X,(int)center.Y)).Bounds;
+            var work=Rect.Transform(new Rect(area.Left,area.Top,area.Width,area.Height),target.TransformFromDevice);
+            // Only the shadow may extend beyond the screen.
+            return new Point(Math.Max(work.Left-18,Math.Min(x,work.Right-Width+18)),
+                             Math.Max(work.Top-18,Math.Min(y,work.Bottom-Height+18)));
+        }
+        internal void MoveByMouse(Action drag){
+            if(data.ClockLocked)return;
+            var start=new Point(Left,Top);
+            drag();
+            if(!IsVisible || new Point(Left,Top)==start)return;
+            var p=data.ClockLocked?start:VisiblePosition(Left,Top);
+            Left=p.X;Top=p.Y;
+            if(data.ClockLocked)return;
+            data.ClockX=p.X;data.ClockY=p.Y;
+            savePosition();
         }
         readonly TextBlock date=UI.T("",21,"#F1F8FF",true), time=UI.T("",84,"#FFFFFF",true);
         readonly TextBlock seconds=UI.T("",34,"#E5F5FF",true);
-        internal TimeCard(bool testing):base("桌面时钟",400,190,22,110,testing,false){
+        internal TimeCard(bool testing,Library library,Action changed):base("桌面时钟",400,190,22,110,testing,false){
+            data=library;savePosition=changed;
+            Surface.MouseLeftButtonDown+=delegate(object sender,MouseButtonEventArgs e){
+                if(e.LeftButton==MouseButtonState.Pressed)MoveByMouse(DragMove);
+            };
             var stack=new StackPanel{HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center};
             var row=UI.Row();row.HorizontalAlignment=HorizontalAlignment.Center;
             time.FontFamily=seconds.FontFamily=new FontFamily("Segoe UI");time.FontWeight=FontWeights.SemiBold;
@@ -109,15 +167,25 @@ namespace Immersion {
             row.Children.Add(time);row.Children.Add(seconds);stack.Children.Add(row);
             date.HorizontalAlignment=HorizontalAlignment.Center;UI.Space(date,0,-2,0,13);
             stack.Children.Add(date);
-            stack.Effect=new DropShadowEffect{ShadowDepth=2,BlurRadius=10,Opacity=.25,Color=Color.FromRgb(6,21,50)};
+            stack.Effect=new DropShadowEffect{ShadowDepth=1.5,BlurRadius=4.5,Opacity=.76,Color=Color.FromRgb(9,22,27)};
             Surface.Children.Add(stack);
-            var timer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(250)};
-            timer.Tick+=delegate{Update(DateTime.Now);};
-            Closed+=delegate{timer.Stop();};Update(DateTime.Now);if(!test)timer.Start();
+            var timer=new DispatcherTimer();
+            Action tick=delegate{
+                var now=DateTime.Now;
+                Update(now);
+                timer.Interval=TimeSpan.FromMilliseconds(1001-now.Millisecond);
+            };
+            timer.Tick+=delegate{tick();};
+            Closed+=delegate{timer.Stop();};tick();if(!test)timer.Start();
         }
+        DateTime lastStamp;
         internal void Update(DateTime stamp){
-            time.Text=stamp.ToString("HH':'mm");seconds.Text=stamp.ToString("ss");
-            date.Text=stamp.ToString("M月d日    dddd",CultureInfo.GetCultureInfo("zh-CN"));
+            if(time.Text.Length==0 || stamp.Hour!=lastStamp.Hour || stamp.Minute!=lastStamp.Minute)
+                time.Text=stamp.ToString("HH':'mm");
+            if(seconds.Text.Length==0 || stamp.Second!=lastStamp.Second)seconds.Text=stamp.ToString("ss");
+            if(date.Text.Length==0 || stamp.Date!=lastStamp.Date)
+                date.Text=stamp.ToString("M月d日    dddd",CultureInfo.GetCultureInfo("zh-CN"));
+            lastStamp=stamp;
         }
     }
 
@@ -134,7 +202,7 @@ namespace Immersion {
         readonly Grid view=new Grid{Width=354,Height=60};
         readonly TextBlock idle=UI.T("等待播放",13,"#E7F2FF",true);
         readonly string folder;
-        bool busy,closed,expanded;
+        bool busy,closed,expanded,barsMoving;
         Track track;
         TimedLines lyrics;
         string warning;
@@ -147,6 +215,7 @@ namespace Immersion {
             cover.Width=cover.Height=46;cover.HorizontalAlignment=HorizontalAlignment.Left;cover.CornerRadius=new CornerRadius(23);
             view.Children.Add(cover);UI.Space(details,59,0,45,0);
             details.Children.Add(title);UI.Space(line,0,3);details.Children.Add(line);
+            details.Effect=ClearGlass.TextContrast();idle.Effect=ClearGlass.TextContrast();
             view.Children.Add(details);
             bars.HorizontalAlignment=HorizontalAlignment.Right;UI.Space(bars,0,0,4);
             for(int i=0;i<5;i++){
@@ -177,7 +246,7 @@ namespace Immersion {
                 until=DateTime.UtcNow.AddSeconds(2);RenderProgress();
             };
             poll.Tick+=delegate{Refresh();};progress.Tick+=delegate{RenderProgress();};
-            Closed+=delegate{closed=true;poll.Stop();progress.Stop();};
+            Closed+=delegate{closed=true;poll.Stop();SyncMotion(false);};
             Surface.SizeChanged+=ClipPill;SetSize(false,false);
             Loaded+=delegate{if(!test){poll.Start();Refresh();}};
         }
@@ -209,22 +278,14 @@ namespace Immersion {
             finally{busy=false;}
         }
         internal void SetTrack(Track next){
+            if(next==null && track==null)return;
             bool change=next==null || track==null || track.Key!=next.Key;
-            bool pulse=next!=null && next.Playing;
             bool wasPlaying=track!=null && track.Playing;
             bool started=next!=null && next.Playing && (!wasPlaying || !String.Equals(next.Source,track.Source,StringComparison.OrdinalIgnoreCase));
             track=next;
             if(expanded!=(track!=null))SetSize(track!=null,true);
             if(started && !test)Announce();
-            if(pulse!=wasPlaying){
-                for(int i=0;i<bars.Children.Count;i++){
-                    var scale=(ScaleTransform)bars.Children[i].RenderTransform;
-                    var a=new DoubleAnimation(.32,1.1,TimeSpan.FromMilliseconds(230+i*59)){AutoReverse=true,RepeatBehavior=RepeatBehavior.Forever};
-                    scale.BeginAnimation(ScaleTransform.ScaleYProperty,pulse && !test?a:null);
-                    scale.ScaleY=pulse?1:.32;
-                }
-            }
-            if(!test){if(track!=null)progress.Start();else progress.Stop();}
+            SyncMotion(raised || retreating);
             if(change){
                 lyrics=null;until=DateTime.MinValue;
                 if(track==null)return;
@@ -239,7 +300,20 @@ namespace Immersion {
                     if(lyrics!=null)break;
                 }
             }
-            RenderProgress();
+            if(test || raised || retreating)RenderProgress();
+        }
+        void SyncMotion(bool visible){
+            bool pulse=visible && !closed && !test && track!=null && track.Playing;
+            if(pulse && track.Timed)progress.Start();else progress.Stop();
+            if(pulse==barsMoving)return;
+            barsMoving=pulse;
+            for(int i=0;i<bars.Children.Count;i++){
+                var scale=(ScaleTransform)bars.Children[i].RenderTransform;
+                var a=pulse?new DoubleAnimation(.32,1.1,TimeSpan.FromMilliseconds(230+i*59)){
+                    AutoReverse=true,RepeatBehavior=RepeatBehavior.Forever}:null;
+                scale.BeginAnimation(ScaleTransform.ScaleYProperty,a);
+                scale.ScaleY=pulse?1:.32;
+            }
         }
         internal void RenderProgress(){
             if(track==null)return;
@@ -272,7 +346,7 @@ namespace Immersion {
         }
         public void ToggleClock(){
             if(Clock!=null){Clock.Close();return;}
-            Clock=new TimeCard(testing);
+            Clock=new TimeCard(testing,data,changed);
             Clock.Closed+=delegate{Clock=null;changed();};Clock.Show();changed();
         }
         public void ToggleMusic(){

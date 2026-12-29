@@ -11,11 +11,12 @@ using Shape=System.Windows.Shapes.Path;
 namespace Immersion {
     internal partial class Main {
         const double Step=100;
-        const int SlideMs=1000;
-        readonly Grid navigation=new Grid{Width=4*Step,Height=40};
+        const int SlideMs=310;
+        static readonly string[] TabTitles={"首页","我的壁纸","桌面美化"};
+        readonly Grid navigation=new Grid{Width=TabTitles.Length*Step,Height=40};
         readonly TranslateTransform glide=new TranslateTransform();
         readonly ScaleTransform swell=new ScaleTransform(1,1);
-        readonly Button[] tabs=new Button[4];
+        readonly Button[] tabs=new Button[TabTitles.Length];
         readonly Image mist=new Image{Stretch=Stretch.UniformToFill};
         int lastTab=-1,skyId=-1;
 
@@ -77,7 +78,8 @@ namespace Immersion {
             skyId=chosen.Id;
             ImageSource bitmap;
             if(!fogCache.TryGetValue(skyId,out bitmap)){
-                var img=new Image{Source=chosen.Load(360),Stretch=Stretch.UniformToFill,
+                var source=chosen.Load(360);
+                var img=new Image{Source=source,Stretch=Stretch.UniformToFill,
                     Effect=new BlurEffect{Radius=32,KernelType=KernelType.Gaussian,RenderingBias=RenderingBias.Quality}};
                 img.Measure(new Size(360,204));img.Arrange(new Rect(-34,-34,360,204));
                 var panel=new Canvas{Width=292,Height=136};
@@ -85,6 +87,7 @@ namespace Immersion {
                 panel.Measure(new Size(292,136));panel.Arrange(new Rect(0,0,292,136));panel.UpdateLayout();
                 var target=new System.Windows.Media.Imaging.RenderTargetBitmap(292,136,96,96,PixelFormats.Pbgra32);
                 target.Render(panel);target.Freeze();bitmap=target;fogCache[skyId]=bitmap;
+                DiffuseImage(source);
             }
             mist.Source=bitmap;
             navWash.Background=DiffuseImage();
@@ -95,18 +98,19 @@ namespace Immersion {
             lastTab=page;
             double target=Step*page;
             double start=glide.X;
-            glide.BeginAnimation(TranslateTransform.XProperty,null);
-            glide.X=target;
-            if(!first){
-                var ease=new KeySpline(.39,.04,.34,1);
-                var animation=new DoubleAnimationUsingKeyFrames{Duration=TimeSpan.FromMilliseconds(SlideMs),FillBehavior=FillBehavior.Stop};
+            if(first)glide.X=target;
+            else{
+                // Keep the last displayed position, including when a click reverses an unfinished slide.
+                var ease=new KeySpline(.20,.64,.24,1);
+                int ms=quickTurn?165:SlideMs;
+                var animation=new DoubleAnimationUsingKeyFrames{Duration=TimeSpan.FromMilliseconds(ms)};
                 animation.KeyFrames.Add(new LinearDoubleKeyFrame(start,TimeSpan.Zero));
-                animation.KeyFrames.Add(new SplineDoubleKeyFrame(target,TimeSpan.FromMilliseconds(SlideMs),ease));
+                animation.KeyFrames.Add(new SplineDoubleKeyFrame(target,TimeSpan.FromMilliseconds(ms),ease));
                 glide.BeginAnimation(TranslateTransform.XProperty,animation);
-                var pulse=new DoubleAnimationUsingKeyFrames{FillBehavior=FillBehavior.Stop};
+                var pulse=new DoubleAnimationUsingKeyFrames();
                 pulse.KeyFrames.Add(new LinearDoubleKeyFrame(swell.ScaleX,TimeSpan.Zero));
-                pulse.KeyFrames.Add(new SplineDoubleKeyFrame(1.12,TimeSpan.FromMilliseconds(.36*SlideMs),new KeySpline(.3,0,.3,1)));
-                pulse.KeyFrames.Add(new SplineDoubleKeyFrame(1,TimeSpan.FromMilliseconds(.97*SlideMs),new KeySpline(.25,0,.2,1)));
+                pulse.KeyFrames.Add(new SplineDoubleKeyFrame(quickTurn?1.045:1.12,TimeSpan.FromMilliseconds(.36*ms),new KeySpline(.3,0,.3,1)));
+                pulse.KeyFrames.Add(new SplineDoubleKeyFrame(1,TimeSpan.FromMilliseconds(.97*ms),new KeySpline(.25,0,.2,1)));
                 swell.BeginAnimation(ScaleTransform.ScaleXProperty,pulse);
             }
             TintLabels();
@@ -116,8 +120,23 @@ namespace Immersion {
             for(int i=0;i<tabs.Length;i++){
                 var brush=(SolidColorBrush)tabs[i].Foreground;
                 double shade=Math.Max(0,Math.Min(1,(.80-Math.Abs(glide.X/Step-i))/.58));
-                brush.Color=Color.FromRgb((byte)(243-219*shade),(byte)(247-210*shade),(byte)(255-193*shade));
+                var color=Color.FromRgb((byte)(243-219*shade),(byte)(247-210*shade),(byte)(255-193*shade));
+                if(brush.Color!=color)brush.Color=color;
             }
+        }
+        void SelectTab(int n){
+            if(n==page && search.Text.Length==0 && !detail && !paused &&
+                (n!=0 || index==0) && (n!=1 || (filter=="全部" && workshopRating==WorkshopRating.Everyone))){
+                if(ratingOpen)SetRatingMenu(false);
+                if(n==1 && workshopViewport!=null)workshopViewport.ScrollToTop();
+                Keyboard.ClearFocus();
+                return;
+            }
+            long now=NowMs();
+            quickTurn=now-lastPress<SlideMs;
+            lastPress=now;
+            try{if(!SwapHomeAndTools(n))Go(n);}
+            finally{quickTurn=false;}
         }
         void Header() {
             var bar=new Grid{Height=92,Background=Brushes.Transparent};
@@ -144,13 +163,14 @@ namespace Immersion {
             bulb.Effect=new BlurEffect{Radius=5,KernelType=KernelType.Gaussian,RenderingBias=RenderingBias.Quality};
             light.Children.Add(bulb);
             slider.Children.Add(light);navigation.Children.Add(slider);
-            for(int i=0;i<4;i++){
+            for(int i=0;i<TabTitles.Length;i++){
                 int n=i;
-                var button=UI.Btn(labels[i],delegate{Go(n);},false,Step);
+                var button=UI.Btn(TabTitles[i],delegate{SelectTab(n);},false,Step);
                 button.Height=40;button.FontSize=14;button.HorizontalAlignment=HorizontalAlignment.Left;UI.Space(button,i*Step);
                 button.Foreground=new SolidColorBrush(Colors.White);
                 button.Background=Brushes.Transparent;
                 button.MouseEnter+=delegate{button.Background=UI.B("#14FFFFFF");};
+                if(n==1)button.MouseEnter+=delegate{if(page!=1)WarmBuiltInCards();};
                 button.MouseLeave+=delegate{button.Background=Brushes.Transparent;};
                 tabs[i]=button;navigation.Children.Add(button);
             }
@@ -170,7 +190,10 @@ namespace Immersion {
             search.TextChanged+=delegate{
                 placeholder.Visibility=search.Text.Length==0?Visibility.Visible:Visibility.Collapsed;
                 if(!initialized)return;
-                if(page==0 && search.Text!=""){page=2;filter="全部";}
+                if(page==0 && search.Text!=""){
+                    page=1;detail=false;filter="全部";
+                    ResetWorkshopRating();workshopDue=DateTime.MinValue;
+                }
                 Draw();
             };
             right.Children.Add(glass);UI.Space(glass,0,0,10);
@@ -182,7 +205,7 @@ namespace Immersion {
                 right.Children.Add(b);
             }
             bar.SizeChanged+=delegate{
-                glass.Width=Math.Max(38,Math.Min(200,(bar.ActualWidth-412)/2-190));
+                glass.Width=Math.Max(38,Math.Min(200,(bar.ActualWidth-navigation.Width-12)/2-190));
                 placeholder.Text=glass.Width<90?"":glass.Width<154?"搜索":"搜索壁纸、组件";
                 UI.Space(brand,bar.ActualWidth<1040?24:44);
             };

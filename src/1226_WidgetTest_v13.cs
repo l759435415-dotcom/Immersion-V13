@@ -68,7 +68,7 @@ namespace Immersion {
             if(lights.Animating)throw new Exception("Effects active during pause");
             preview.Play(true);
             if(!lights.Animating)throw new Exception("Effects failed to resume");
-            Go(3);
+            Go(ToolsPage);
             if(lights.Animating)throw new Exception("Effects active after leaving home");
             lib.Effects=savedFx;
             Go(0);Move(-1);UpdateLayout();
@@ -86,8 +86,8 @@ namespace Immersion {
             if(log.Count<2 || time.ElapsedMilliseconds<9700)throw new Exception("rotation");
             paused=true;await Task.Delay(5300);
             if(index!=previous)throw new Exception("pause");
-            Go(3);await Task.Delay(610);if(cycle.IsEnabled || index!=previous)throw new Exception("page leave");
-            Go(0);if(!cycle.IsEnabled || paused)throw new Exception("return to home");Go(3);
+            Go(ToolsPage);await Task.Delay(610);if(cycle.IsEnabled || index!=previous)throw new Exception("page leave");
+            Go(0);if(!cycle.IsEnabled || paused)throw new Exception("return to home");Go(ToolsPage);
             File.WriteAllLines(Path.Combine(folder,"1226_cycle_v13.csv"),log);
         }
     }

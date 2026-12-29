@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -17,7 +18,8 @@ namespace Immersion {
         Button storeButton;
         TextBlock clearDetail;
         DispatcherTimer storeTimer;
-        bool externalBackground,storeInstalled,storeBusy;
+        bool externalBackground,storeInstalled,storeBusy,backgroundTouched;
+        Task<bool> pendingActivation;
         const string StoreProduct=TranslucentTB.Product;
         Version localVersion,onlineVersion;
         Button updateButton;
@@ -92,28 +94,44 @@ namespace Immersion {
                 ShowBackgroundOwner(localVersion!=null,running,true);
             if(changed || checkAge.Elapsed.TotalMinutes>=5)CheckStoreVersion();
         }
+        Task<bool> StartBackground(){
+            // A manual click during sign-in joins any activation already in flight.
+            if(pendingActivation==null || pendingActivation.IsCompleted)
+                pendingActivation=TranslucentTB.RequestAsync(true);
+            return pendingActivation;
+        }
+        bool RememberTransparency(bool enable){
+            bool previous=lib.Login.Translucent;
+            if(previous==enable)return true;
+            lib.Login.Translucent=enable;
+            if(Save())return true;
+            lib.Login.Translucent=previous;
+            if(taskNote!=null)taskNote.Text="无法保存任务栏透明设置，请检查文件夹权限。";
+            return false;
+        }
         async void ToggleBackground(){
             if(storeBusy || (!storeInstalled && !externalBackground))return;
             bool target=!externalBackground;
-            if(testing){ShowBackgroundOwner(storeInstalled,target,true);return;}
-            if(TaskbarSession.ExternalBackground!=externalBackground){CheckBackground();return;}
+            if(!testing && TaskbarSession.ExternalBackground!=externalBackground){CheckBackground();return;}
+            backgroundTouched=true;
+            // An explicit off cancels future logins even if TTB is slow to exit.
+            if(!target && !RememberTransparency(false))return;
+            if(testing){
+                if(target)RememberTransparency(true);
+                ShowBackgroundOwner(storeInstalled,target,true);return;
+            }
             storeBusy=true;
             clearSwitch.IsEnabled=false;
             clearDetail.Text=target?"正在启动 TranslucentTB…":"正在恢复 Windows 默认背景…";
             try{
-                bool sent=await System.Threading.Tasks.Task.Run(delegate{
-                    return target?TranslucentTB.Start():TranslucentTB.RequestExit();
-                });
-                if(sent){
-                    for(int n=0;n<60 && TaskbarSession.ExternalBackground!=target;n++)
-                        await System.Threading.Tasks.Task.Delay(150);
-                }
-            }catch(System.Runtime.InteropServices.COMException){}
-            catch(UnauthorizedAccessException){}
+                if(target)await StartBackground();
+                else await TranslucentTB.RequestAsync(false);
+            }
             finally{
                 storeBusy=false;
+                bool running=TaskbarSession.ExternalBackground;
+                if(target && running && !closing)RememberTransparency(true);
                 if(taskSheet!=null){
-                    bool running=TaskbarSession.ExternalBackground;
                     ShowBackgroundOwner(storeInstalled,running,true);
                     if(running!=target && clearSwitch.Visibility==Visibility.Visible)
                         clearDetail.Text=target?"未启动，请从开始菜单打开 TranslucentTB":"未退出，请在 TranslucentTB 托盘菜单退出";
@@ -299,7 +317,7 @@ namespace Immersion {
                     throw new Exception("Taskbar state flags");
             }
             toastTimer.Stop();toast.Visibility=Visibility.Collapsed;
-            Go(3);OpenTaskSheet();Snapshot(folder,"Taskbar");
+            Go(ToolsPage);OpenTaskSheet();Snapshot(folder,"Taskbar");
             int attempts=0;
             bool routed=OpenStorePage(delegate(string url){
                 attempts++;

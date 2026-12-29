@@ -31,6 +31,7 @@ namespace Immersion {
         GlobalSystemMediaTransportControlsSessionManager manager;
         Track previous;
         readonly AudioSources audio=new AudioSources();
+        readonly Stopwatch cloudCheck=new Stopwatch();
         internal static string Label(string id){
             if(string.IsNullOrWhiteSpace(id))return "系统媒体";
             if(NetEase(id))return "网易云音乐";
@@ -112,7 +113,7 @@ namespace Immersion {
                     try{
                         var meta=await Read(s.TryGetMediaPropertiesAsync());
                         var info=s.GetPlaybackInfo();
-                        bool playing=Playing(s);
+                        bool playing=info.PlaybackStatus==GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
                         bool missing=meta==null || string.IsNullOrWhiteSpace(meta.Title);
                         if(missing && !playing)continue;
                         if(!playing && info.PlaybackStatus!=GlobalSystemMediaTransportControlsSessionPlaybackStatus.Paused)continue;
@@ -135,7 +136,14 @@ namespace Immersion {
             }catch{manager=null;}
             if(result==null || !result.Playing){
                 var active=audio.Active();
-                if(result==null && (active=="" || NetEase(active)))result=CloudDisplay.WindowTitle();
+                // Skip repeated full process snapshots when the optional player is absent.
+                // Real playback via Core Audio or a Windows media session bypasses this cache.
+                if(result==null && (NetEase(active) || (active=="" &&
+                    (!cloudCheck.IsRunning || cloudCheck.ElapsedMilliseconds>=4000)))){
+                    bool running;
+                    result=CloudDisplay.WindowTitle(out running);
+                    if(running)cloudCheck.Reset();else cloudCheck.Restart();
+                }
                 result=UseFallback(result,active);
             }
             if(result!=null && NetEase(result.Source))result.Line=CloudDisplay.Lyric();
@@ -152,15 +160,17 @@ namespace Immersion {
         [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,out int pid);
         [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr h,StringBuilder buf,int size);
         [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h,StringBuilder buf,int size);
-        internal static Track WindowTitle(){
-            foreach(var p in Process.GetProcessesByName("cloudmusic"))using(p){
+        internal static Track WindowTitle(out bool running){
+            var players=Process.GetProcessesByName("cloudmusic");
+            running=players.Length!=0;
+            try{foreach(var p in players){
                 try{
                     var title=p.MainWindowTitle.Replace(" - 网易云音乐","").Trim();
                     int split=title.LastIndexOf(" - ",StringComparison.Ordinal);
                     if(split>0 && !title.StartsWith("网易云音乐"))
                         return new Track{Title=title.Substring(0,split),Artist=title.Substring(split+3),Source="cloudmusic"};
                 }catch{}
-            }
+            }}finally{foreach(var p in players)p.Dispose();}
             return null;
         }
         internal static string Lyric(){

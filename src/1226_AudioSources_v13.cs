@@ -1,4 +1,5 @@
 using System;
+using Immersion.AudioInterop;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 
@@ -6,20 +7,6 @@ namespace Immersion {
     // Core Audio fallback for programs without Windows media metadata.
     // Only inspect session state, process ID and a numeric peak, never sample audio.
     internal sealed class AudioSources {
-        [ComImport,Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class Devices {}
-        [ComImport,Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-        interface IDevices {
-            void Endpoints(int flow,uint mask,out IEndpoints devices);
-        }
-        [ComImport,Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-        interface IEndpoints {
-            void Count(out uint count);
-            void Item(uint index,out IDevice device);
-        }
-        [ComImport,Guid("D666063F-1587-4E43-81F1-B948E807363F"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-        interface IDevice {
-            void Activate(ref Guid id,uint context,IntPtr parameters,[MarshalAs(UnmanagedType.IUnknown)] out object instance);
-        }
         [ComImport,Guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
         interface IManager {
             void Unused1();void Unused2();
@@ -51,7 +38,7 @@ namespace Immersion {
             IDevices devices=null;IEndpoints endpoints=null;
             Inspected=0;
             try{
-                devices=(IDevices)new Devices();
+                devices=(IDevices)new DeviceEnumerator();
                 devices.Endpoints(0,1,out endpoints);
                 uint n;endpoints.Count(out n);
                 for(uint i=0;i<n;i++){

@@ -4,6 +4,7 @@ using System.Text;
 using System.Globalization;
 using System.IO;
 using System.Net.Http;
+using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 
 namespace Immersion {
@@ -101,6 +102,32 @@ namespace Immersion {
             catch(IOException){return null;}
             catch(ArgumentException){return null;}
             catch(InvalidOperationException){return null;}
+        }
+        // Retry only rejected requests while Explorer and the Store get ready.
+        // Once accepted, wait for the worker instead of sending a second request.
+        internal static async Task<bool> RestoreAsync(Func<bool> wanted,Func<bool> shellReady,
+            Func<bool> running,Func<Task<bool>> activate,Func<int,Task> delay){
+            int nextAttempt=0;
+            for(int tick=0;tick<75 && wanted();tick++){
+                if(running())return true;
+                if(tick>=nextAttempt && shellReady()){
+                    if(await activate())return running();
+                    nextAttempt=tick+10;
+                }
+                await delay(200);
+            }
+            return wanted() && running();
+        }
+        // An accepted request can precede TTB_WorkerWindow by several seconds.
+        // Callers check the actual worker again before saving or painting state.
+        internal static async Task<bool> RequestAsync(bool enable){
+            try{
+                if(!await Task.Run(()=>enable?Start():RequestExit()))return false;
+                for(int n=0;n<60 && TaskbarSession.ExternalBackground!=enable;n++)
+                    await Task.Delay(150);
+                return true;
+            }catch(COMException){return false;}
+            catch(UnauthorizedAccessException){return false;}
         }
         internal static bool Start(){
             if(TaskbarSession.ExternalBackground)return true;

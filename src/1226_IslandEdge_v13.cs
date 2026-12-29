@@ -15,7 +15,7 @@ namespace Immersion {
         readonly DispatcherTimer sensor=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(40)};
         readonly Stopwatch elapsed=Stopwatch.StartNew();
 
-        bool raised;
+        bool raised,retreating;
         long holdUntil;
         double targetY=Lip-HostHeight;
         int frame;
@@ -27,10 +27,14 @@ namespace Immersion {
             if(test)return;
             AttachEdge();
             PlaceEdge();
+            CursorPosition last=new CursorPosition();
             sensor.Tick+=delegate{
                 if(++frame%20==0)PlaceEdge();
                 CursorPosition screen;
                 if(!IsVisible || !GetCursorPos(out screen))return;
+                if(!raised && !retreating && frame%20!=0 && screen.X==last.X && screen.Y==last.Y
+                    && !Surface.IsMouseOver && !Surface.ContextMenu.IsOpen)return;
+                last=screen;
                 var local=PointFromScreen(new Point(screen.X,screen.Y));
                 Follow(local.X-ActualWidth/2,local.Y,elapsed.ElapsedMilliseconds,
                     Surface.ContextMenu.IsOpen || Surface.IsMouseOver);
@@ -76,10 +80,16 @@ namespace Immersion {
             double y=(show?14+(expanded?78:44):Lip)-HostHeight;
             if(raised==show && Math.Abs(y-targetY)<.5)return;
             raised=show;targetY=y;
+            retreating=!show;
+            if(show && !test){RenderProgress();SyncMotion(true);}
             var ease=new CubicEase{EasingMode=show?EasingMode.EaseOut:EasingMode.EaseInOut};
             var length=TimeSpan.FromMilliseconds(show?315:365);
-            position.BeginAnimation(TranslateTransform.YProperty,
-                new DoubleAnimation(position.Y,y,length){EasingFunction=ease});
+            var slide=new DoubleAnimation(position.Y,y,length){EasingFunction=ease};
+            if(!show)slide.Completed+=delegate{
+                if(raised || closed)return;
+                retreating=false;SyncMotion(false);
+            };
+            position.BeginAnimation(TranslateTransform.YProperty,slide);
             narrow.BeginAnimation(ScaleTransform.ScaleXProperty,
                 new DoubleAnimation(narrow.ScaleX,show?1:(expanded?.31:.79),length){EasingFunction=ease});
         }

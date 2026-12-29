@@ -146,18 +146,47 @@ namespace Immersion {
                     if(SoundReady!=null)SoundReady(false);
                 }
             }
+            internal MediaElement DetachMutedPreview(){
+                // Leaving the list discards its position. Reading Position from a decoder
+                // that is still opening can block the dispatcher for every visible card.
+                var video=Video;
+                if(Large || video==null)return null;
+                Video=null;Active=false;
+                video.UnloadedBehavior=MediaState.Manual;
+                Host.Children.Remove(video);
+                return video;
+            }
             public void Dispose(){
                 Active=false;StopVideo();ReleaseGif();
             }
         }
 
         Grid workshopOverlay;
+        Fireflies previewStars;
         ScrollViewer workshopViewport;
         MotionTile fullTile;
         readonly List<MotionTile> tiles=new List<MotionTile>();
         readonly List<MotionTile> animatedTiles=new List<MotionTile>();
         DispatcherTimer motionClock;
-        long nextVisibility;
+        long nextVisibility,allowTilePlayback;
+        int startsRemaining;
+        bool playbackPending;
+        readonly Queue<MediaElement> retiringPlayers=new Queue<MediaElement>();
+        bool retiring;
+        void ReleasePlayers(){
+            if(closing || !IsVisible){
+                while(retiringPlayers.Count>0)retiringPlayers.Dequeue().Close();
+                return;
+            }
+            if(retiring || retiringPlayers.Count==0)return;
+            retiring=true;
+            Dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(delegate{
+                retiring=false;
+                if(retiringPlayers.Count>0)retiringPlayers.Dequeue().Close();
+                ReleasePlayers();
+            }));
+        }
+        bool scrollQueued,tilesVisible;
         static long NowMs(){return System.Diagnostics.Stopwatch.GetTimestamp()/(System.Diagnostics.Stopwatch.Frequency/1000);}
         void AttachLive(WorkshopItem item,Grid grid,bool large,Image poster=null){
             var host=new Grid{ClipToBounds=true,IsHitTestVisible=false};
@@ -168,15 +197,31 @@ namespace Immersion {
             motionClock=new DispatcherTimer(DispatcherPriority.Background){Interval=TimeSpan.FromMilliseconds(33)};
             motionClock.Tick+=delegate{UpdateMotion();};
             motionClock.Start();nextVisibility=0;
+            // Draw the cards immediately. A passing click need not open a dozen decoders.
+            allowTilePlayback=NowMs()+140;
             if(workshopViewport!=null)workshopViewport.ScrollChanged+=WorkshopScroll;
         }
-        void WorkshopScroll(object sender,ScrollChangedEventArgs e){nextVisibility=0;UpdateMotion();}
+        void WorkshopScroll(object sender,ScrollChangedEventArgs e){
+            if(scrollQueued || fullTile!=null)return;
+            // Scroll and layout can both report changes in one frame. Inspect the final viewport once.
+            scrollQueued=true;
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded,new Action(delegate{
+                scrollQueued=false;
+                if(motionClock!=null && workshopViewport==sender && fullTile==null){
+                    nextVisibility=0;UpdateMotion();
+                }
+            }));
+        }
         void UpdateMotion(){
             if(closing || page!=1 || motionClock==null)return;
             long now=NowMs();
             bool visible=IsVisible && WindowState!=WindowState.Minimized && preferences==null;
-            if(now>=nextVisibility){
-                nextVisibility=now+125;
+            if(previewStars!=null)previewStars.Play(visible);
+            if(visible!=tilesVisible || now>=nextVisibility){
+                tilesVisible=visible;
+                playbackPending=false;
+                startsRemaining=now>=allowTilePlayback?2:0;
+                nextVisibility=now+500;
                 var clip=new Rect(0,0,ActualWidth,ActualHeight);
                 if(workshopOverlay==null && workshopViewport!=null && workshopViewport.IsLoaded)
                     clip=new Rect(workshopViewport.TranslatePoint(new Point(),this),workshopViewport.RenderSize);
@@ -192,7 +237,8 @@ namespace Immersion {
             if(fullTile!=null)fullTile.Animate(now);
             else foreach(var tile in animatedTiles)tile.Animate(now);
             // MP4s use their own clock. Only GIF frames need a fast dispatcher tick.
-            var interval=TimeSpan.FromMilliseconds((fullTile!=null?fullTile.HasGif:animatedTiles.Count!=0)?33:125);
+            bool gif=fullTile!=null?fullTile.HasGif:animatedTiles.Count!=0;
+            var interval=TimeSpan.FromMilliseconds(playbackPending?24:gif?33:125);
             if(motionClock.Interval!=interval)motionClock.Interval=interval;
         }
         void UpdateTile(MotionTile tile,bool visible,Rect clip){
@@ -208,18 +254,34 @@ namespace Immersion {
                 if(tile.Active)tile.Dispose();
                 return;
             }
-            if(!tile.Active)tile.Start();
+            if(tile.Active)return;
+            if(!tile.Large && (tile.Item.VideoPath!=null ||
+                String.Equals(Path.GetExtension(tile.Item.Preview),".gif",StringComparison.OrdinalIgnoreCase))){
+                if(startsRemaining==0){
+                    playbackPending=true;
+                    nextVisibility=Math.Min(nextVisibility,Math.Max(allowTilePlayback,NowMs()+16));
+                    return;
+                }
+                startsRemaining--;
+            }
+            tile.Start();
         }
         void ClearWorkshopMedia(){
             if(motionClock!=null){motionClock.Stop();motionClock=null;}
             if(workshopViewport!=null)workshopViewport.ScrollChanged-=WorkshopScroll;
             workshopViewport=null;
-            foreach(var tile in tiles)tile.Dispose();
+            foreach(var tile in tiles){
+                var video=tile.DetachMutedPreview();
+                if(video!=null)retiringPlayers.Enqueue(video);
+                tile.Dispose();
+            }
+            ReleasePlayers();
             tiles.Clear();animatedTiles.Clear();
             if(workshopOverlay!=null)DismissWorkshop();
         }
         void DismissWorkshop(){
             if(workshopOverlay==null)return;
+            if(previewStars!=null){previewStars.Play(false);previewStars=null;}
             if(fullTile!=null){
                 fullTile.Dispose();
                 foreach(var tile in tiles)if(tile.Item==fullTile.Item)tile.Position=fullTile.Position;
@@ -348,6 +410,13 @@ namespace Immersion {
             var image=new Image{Source=item.Thumb,Stretch=Stretch.Uniform};area.Children.Add(image);
             if(item.Local!=null && !item.Local.Video){
                 try{image.Source=item.Local.Load(1920);}catch{status.Text="图片不可用";}
+                if(item.Local.Id>0 && lib.Effects && image.Source!=null){
+                    var stars=previewStars=new Fireflies{ClipToBounds=true};
+                    image.SizeChanged+=delegate{
+                        stars.Width=image.ActualWidth;stars.Height=image.ActualHeight;
+                    };
+                    area.Children.Add(stars);
+                }
             }else if(item.ImagePath!=null)LoadWorkshopImage(new WorkshopItem{Preview=item.ImagePath},image,1920);
             else if(item.Preview!=null)LoadWorkshopImage(item,image,1050);
             AttachLive(item,area,true);

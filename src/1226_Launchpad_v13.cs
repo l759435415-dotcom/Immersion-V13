@@ -51,7 +51,7 @@ namespace Immersion {
             double below=dock.Top+dock.ActualHeight+1;
             double y=test || above>=work.Top+6?above:below+h<work.Bottom-6?below:work.Top+(work.Height-h)/2;
             PrepareMotion(new Rect(x,y,w,h));
-            ((Main)Application.Current.MainWindow).FrostLaunchpad(Surface);
+            Surface.Children.Add(ClearGlass.Frame(32));
             var header=new Grid{Width=690,Height=40,VerticalAlignment=VerticalAlignment.Top,Margin=new Thickness(0,24,0,0)};
             var search=new Grid();
             var lens=new System.Windows.Shapes.Path{Data=Geometry.Parse("M9 2 A7 7 0 1 0 9.01 2 M14 14 L20 20"),
@@ -64,13 +64,21 @@ namespace Immersion {
             var clear=UI.Btn("×",delegate{Query.Clear();Query.Focus();},false,28);
             clear.Height=27;clear.FontSize=17;clear.ToolTip="清空搜索";clear.Visibility=Visibility.Collapsed;
             clear.HorizontalAlignment=HorizontalAlignment.Right;UI.Space(clear,0,0,7);search.Children.Add(clear);
-            var field=UI.Box("#6530405B",21,search);field.Margin=new Thickness(0,0,53,0);
-            field.BorderBrush=UI.B("#74DFECFF");field.BorderThickness=new Thickness(1);header.Children.Add(field);
+            clear.Background=Brushes.Transparent;
+            search.Effect=ClearGlass.TextContrast();
+            var field=ClearGlass.Frame(20,search);field.Margin=new Thickness(0,0,53,0);
+            header.Children.Add(field);
             field.MouseLeftButtonDown+=delegate{Query.Focus();};
-            var add=UI.Btn("＋",Add,false,40);add.Height=40;add.FontSize=22;add.Background=UI.B("#70314460");
+            var add=UI.Btn("＋",Add,false,40);add.Height=40;add.FontSize=22;add.Background=Brushes.Transparent;
+            var plus=UI.T("＋",22,"#FFFFFF",true);plus.Effect=ClearGlass.TextContrast();
+            plus.HorizontalAlignment=HorizontalAlignment.Center;
+            var addFrame=ClearGlass.Frame(20,plus);addFrame.Width=addFrame.Height=40;
+            add.Content=addFrame;
+            System.Windows.Automation.AutomationProperties.SetName(add,"添加本地应用或快捷方式");
             add.ToolTip="添加本地应用或快捷方式";add.HorizontalAlignment=HorizontalAlignment.Right;
             header.Children.Add(add);Surface.Children.Add(header);
             PreparePages();
+            notice.Effect=ClearGlass.TextContrast();
             notice.HorizontalAlignment=HorizontalAlignment.Center;Surface.Children.Add(notice);
             var foot=UI.Row();foot.VerticalAlignment=VerticalAlignment.Bottom;foot.HorizontalAlignment=HorizontalAlignment.Center;
             UI.Space(foot,0,0,0,16);
@@ -81,7 +89,7 @@ namespace Immersion {
             Prev.Background=Next.Background=Brushes.Transparent;
             counter.TextAlignment=TextAlignment.Center;counter.Width=68;
             foot.Children.Add(Prev);foot.Children.Add(counter);foot.Children.Add(Next);
-            Surface.Children.Add(foot);
+            foot.Effect=ClearGlass.TextContrast();Surface.Children.Add(foot);
             Query.TextChanged+=delegate{
                 clear.Visibility=Query.Text.Length>0?Visibility.Visible:Visibility.Collapsed;
                 hint.Visibility=Query.Text.Length==0?Visibility.Visible:Visibility.Collapsed;
@@ -152,7 +160,7 @@ namespace Immersion {
                 stack.Children.Add(icon);
                 var caption=UI.T(name,12.5,"#FFFFFF");
                 caption.TextAlignment=TextAlignment.Center;
-                caption.Effect=new DropShadowEffect{ShadowDepth=1,Opacity=.52,BlurRadius=4};
+                caption.Effect=ClearGlass.TextContrast();
                 UI.Space(caption,1,10,1);stack.Children.Add(caption);tile.Content=stack;
                 var scale=new ScaleTransform(1,1);icon.RenderTransformOrigin=new Point(.5,.5);icon.RenderTransform=scale;
                 Action<double> grow=delegate(double v){

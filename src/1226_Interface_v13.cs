@@ -15,8 +15,15 @@ using Microsoft.Win32;
 
 namespace Immersion {
     static class UI {
+        static readonly Dictionary<string,SolidColorBrush> palette=new Dictionary<string,SolidColorBrush>();
         public static SolidColorBrush B(string value) {
-            var b=new SolidColorBrush((Color)ColorConverter.ConvertFromString(value));b.Freeze();return b;
+            lock(palette){
+                SolidColorBrush b;
+                if(palette.TryGetValue(value,out b))return b;
+                b=new SolidColorBrush((Color)ColorConverter.ConvertFromString(value));b.Freeze();
+                if(palette.Count<384)palette[value]=b;
+                return b;
+            }
         }
         public static TextBlock T(string s,double size=14,string color="#F5F7FF",bool bold=false){
             return new TextBlock{Text=s,Foreground=B(color),FontSize=size,FontWeight=bold?FontWeights.Bold:FontWeights.Normal,
@@ -76,25 +83,28 @@ namespace Immersion {
         string filter="全部";
         bool paused,closing,detail,initialized;
         Player preview;
+        System.Threading.CancellationTokenSource thumbnails;
+        int viewGeneration;
         Wallpaper desktop;
         Scene applied;
-        string[] labels={"首页","我的壁纸","精选壁纸","桌面美化"};
+        const int ToolsPage=2;
+        const string BuiltInTab="内置";
         public Main(string folder,bool test,bool background=false,Library data=null) {
             testing=test;Title="Immersion  ·  沉浸  V13";
             lib=data??new Library(folder,background);
             if(!test)backdrop=new LoginBackdrop(folder);
-            tools=new Tools(lib,delegate{if(!closing && !restoring){Save();if(page==3 && IsVisible)Draw();}},Notify,test);
+            tools=new Tools(lib,delegate{if(!closing && !restoring){Save();if(page==ToolsPage && IsVisible)Draw();}},Notify,test);
             taskbar.Stopped+=delegate{
                 if(closing)return;
                 tools.SetDockMode(BarMode.Normal);
                 if(taskSheet!=null)RefreshTaskPanel(false,true);
                 else{
-                    if(page==3 && IsVisible)Draw();
+                    if(page==ToolsPage && IsVisible)Draw();
                     Notify("任务栏显示已恢复，请重新打开任务栏美化。");
                 }
             };
             Closing+=OnMainClosing;
-            Closed+=delegate{closing=true;RemoveTray();icons.Dispose();taskbar.Dispose();cycle.Stop();toastTimer.Stop();tools.Close();StopWallpaper();if(initialized)Clear();};
+            Closed+=delegate{closing=true;ReleaseThumbnails();RemoveTray();icons.Dispose();taskbar.Dispose();cycle.Stop();toastTimer.Stop();tools.Close();StopWallpaper();if(initialized)Clear();};
             ResetHome();
             if(!background){BuildInterface();Draw();}
             if(!testing)Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle,new Action(()=>StartMotionDownloads()));
@@ -156,7 +166,7 @@ namespace Immersion {
                 }
                 if(e.Key==Key.Escape){
                     if(search.Text!="")search.Clear();
-                    else if(detail)Go(returnPage);
+                    else if(detail)Go(1);
                     else if(page!=0)Go(0);
                 }else if(!search.IsKeyboardFocused && page==0) {
                     if(e.Key==Key.Right)Move(1);
@@ -206,42 +216,49 @@ namespace Immersion {
             index=(index+offset+count)%count;paused=false;Draw();
         }
         void Clear(){
+            ForgetView();
+            viewGeneration++;
+            refreshHome=null;
             workshopTab=null;ratingMenu=null;ratingArrow=null;
             ClearWorkshopMedia();
             steamEntry=null;
-            if(page!=1 || !IsVisible || filter==MotionBgsName)CancelWorkshop();
+            if(page!=1 || !IsVisible || filter==MotionBgsName || filter==BuiltInTab)CancelWorkshop();
             cycle.Stop();cycle.Interval=TimeSpan.FromMilliseconds(PreviewMs);
             if(preview!=null){preview.Dispose();preview=null;}
             body.Children.Clear();
         }
         void Draw(){
             bool changed=lastTab!=page;
-            refreshHome=null;
-            Clear();Backdrop();Slide();
+            Slide();Clear();Backdrop();
             if(page==0)Home();else Catalog();
-            if(changed && IsVisible)UI.Fade(body);
+            if(changed && IsVisible)FadeTab();
         }
-        int returnPage=2;
+        void AddBuiltIns(Panel cards,double width){
+            foreach(var item in lib.Items){
+                if(item.Id>0 && Matches(item.Title+" "+item.Category+" "+item.Info+" "+BuiltInTab))
+                    cards.Children.Add(Card(item,width));
+            }
+        }
         void Catalog(){
             var section=new Grid{Margin=new Thickness(36,105,36,20)};
             section.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});
             section.RowDefinitions.Add(new RowDefinition());
             var filters=UI.Row();
-            Panel cards=page==3?(Panel)new System.Windows.Controls.Primitives.UniformGrid{Columns=3}:new WrapPanel();
+            Panel cards=page==ToolsPage?(Panel)new System.Windows.Controls.Primitives.UniformGrid{Columns=3}:new WrapPanel();
             var scroller=new ScrollViewer{Content=cards,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled};
             Grid.SetRow(scroller,1);section.Children.Add(scroller);section.Children.Add(filters);
             if(page==1)workshopViewport=scroller;
             body.Children.Add(section);
             double w=ActualWidth>0?ActualWidth:Width;
-            int columns=page==3 || w<1040?3:4;
+            int columns=page==ToolsPage || w<1040?3:4;
             double cell=Math.Floor((w-92)/columns)-18;
-            if(page==3){
+            if(page==ToolsPage){
                 section.MaxWidth=972;
                 section.VerticalAlignment=VerticalAlignment.Center;
                 section.Margin=new Thickness(36,91,36,26);
                 cell=Math.Floor((Math.Min(972,w-72)-(ActualHeight<720?24:10))/3)-18;
                 var heading=UI.T("桌面美化",24,"#FFFFFF",true);UI.Space(heading,10,6,0,18);filters.Children.Add(heading);
-                var status=UI.T(desktop==null?"拖动时钟或 Dock 分隔线可调整位置":"正在使用  ·  "+applied.Title,13,"#DBE9FF");
+                var status=UI.T(desktop==null?"解锁后可拖动时钟或 Dock 分隔线":"正在使用  ·  "+applied.Title,13,"#DBE9FF");
                 UI.Space(status,20,11,0,18);filters.Children.Add(status);
                 AddTool(cards,cell,"01","Dock 启动栏","显示正在运行的窗口应用",tools.Dock!=null,tools.ToggleDock);
                 AddTool(cards,cell,"02","灵动岛","靠近顶部展开，跟随系统媒体",tools.Island!=null,tools.ToggleMusic);
@@ -251,21 +268,22 @@ namespace Immersion {
                 AddTool(cards,cell,"06","桌面壁纸",HasWallpaper?"点击停止，恢复原桌面":"预览并选择一张壁纸",HasWallpaper,delegate{if(!HasWallpaper)Go(0);else{StopWallpaper();Draw();}});
                 AddTool(cards,cell,"07","图标隐藏","双击桌面空白处，隐藏或显示图标",icons.Enabled,ToggleIcons);
             }else{
-                Dictionary<Scene,WorkshopItem> registeredMotion=null;
-                string[] opts=page==1?new[]{"全部","收藏","图片","视频"}:new[]{"全部","风景","星空","抽象"};
-                foreach(string s in opts){
-                    if(page==1 && (s=="收藏" || s=="视频")){AddRatingTab(filters,s,84);continue;}
-                    var f=UI.Btn(s,delegate{if(page==1)ResetWorkshopRating();filter=s;Draw();},filter==s,75);f.Height=30;
+                bool compact=w<960;
+                foreach(string s in new[]{"全部","收藏","图片","视频",BuiltInTab}){
+                    if(s=="收藏" || s=="视频"){AddRatingTab(filters,s,compact?76:84);continue;}
+                    var f=UI.Btn(s,delegate{ResetWorkshopRating();filter=s;Draw();},filter==s,compact?60:75);f.Height=30;
                     UI.Space(f,8,0,0,12);filters.Children.Add(f);
                 }
-                if(page==1){
-                    AddRatingTab(filters,"Wallpaper Engine",178);
-                    AddMotionBgsTab(filters);
-                    if(filter==MotionBgsName){
-                        MotionCards(cards,cell);
-                        MotionBgsPage(section,cards.Children.Count==0);
-                        return;
-                    }
+                AddRatingTab(filters,"Wallpaper Engine",178);
+                AddMotionBgsTab(filters);
+                if(filter==MotionBgsName){
+                    MotionCards(cards,cell);
+                    MotionBgsPage(section,cards.Children.Count==0);
+                    return;
+                }
+                if(filter==BuiltInTab){
+                    AddBuiltIns(cards,cell);
+                }else{
                     WorkshopToolbar(section);
                     if(filter=="收藏"){
                         if(VisibleRating==WorkshopRating.Everyone)
@@ -279,34 +297,64 @@ namespace Immersion {
                     }
                     var add=UI.Btn("＋   导入图片或视频",PickFiles,false,cell);
                     add.Height=cell*.5625;add.FontSize=16;UI.Space(add,9,8,9,12);cards.Children.Add(add);
-                    if(MotionPage)registeredMotion=MotionCards(cards,cell);
-                }
-                foreach(var item in lib.Items){
-                    if(page==1 && (VisibleRating!=WorkshopRating.Everyone || (item.Id!=0 && !item.Starred)))continue;
-                    if(page==2 && item.Id==0)continue;
-
-                    WorkshopItem clip;
-                    if(registeredMotion!=null && registeredMotion.TryGetValue(item,out clip)){
-                        AddMotionCard(cards,cell,clip,true);
-                        continue;
+                    var registeredMotion=MotionPage?MotionCards(cards,cell):null;
+                    foreach(var item in lib.Items){
+                        if(VisibleRating!=WorkshopRating.Everyone || item.Id!=0)continue;
+                        WorkshopItem clip;
+                        if(registeredMotion!=null && registeredMotion.TryGetValue(item,out clip)){
+                            AddMotionCard(cards,cell,clip,true);
+                            continue;
+                        }
+                        if(filter!="全部" && filter!=item.Category)continue;
+                        if(!Matches(item.Title+" "+item.Category+" "+item.Info))continue;
+                        cards.Children.Add(Card(item,cell));
                     }
-                    if(filter!="全部" && filter!=item.Category)continue;
-                    if(!Matches(item.Title+" "+item.Category+" "+item.Info))continue;
-                    cards.Children.Add(Card(item,cell));
+                    WorkshopCards(cards,cell);
+                    // Keep personal and Workshop entries first, regardless of favorite state.
+                    if(filter=="全部")AddBuiltIns(cards,cell);
                 }
-                if(page==1)WorkshopCards(cards,cell);
             }
-            if(cards.Children.Count==0 || (page==1&&cards.Children.Count==1 && !workshopBusy)){
-                var tip=UI.T(page==1 && filter=="全部" && search.Text==""?"拖入壁纸，或到精选页收藏喜欢的作品。":"没有匹配项，试试其他关键词或分类。",14,"#DFECFF");
+            if(cards.Children.Count==0 || (page==1 && filter!=BuiltInTab && cards.Children.Count==1 && !workshopBusy)){
+                var tip=UI.T("没有匹配项，试试其他关键词或分类。",14,"#DFECFF");
                 UI.Space(tip,18,48);cards.Children.Add(tip);
             }
         }
         bool Matches(string s){return s.IndexOf(search.Text.Trim(),StringComparison.OrdinalIgnoreCase)>=0;}
+        async void WarmBuiltInCards(){
+            if(thumbnails==null)thumbnails=new System.Threading.CancellationTokenSource();
+            var token=thumbnails.Token;
+            foreach(var item in lib.Items.Where(s=>s.Id>0 && s.Thumbnail==null).ToArray()){
+                if(token.IsCancellationRequested || page==1 || !IsVisible || closing)return;
+                try{await item.LoadThumbnail(token);}
+                catch(OperationCanceledException){return;}
+                catch(Exception){/* Show a per-card error only if the list is actually opened. */}
+            }
+        }
+        void ReleaseThumbnails(){
+            if(thumbnails!=null){thumbnails.Cancel();thumbnails.Dispose();thumbnails=null;}
+            foreach(var item in lib.Items)item.ReleasePreview();
+        }
+        async void FillThumbnail(Scene item,Image picture,Grid card){
+            int generation=viewGeneration;
+            if(thumbnails==null)thumbnails=new System.Threading.CancellationTokenSource();
+            try{
+                var source=await item.LoadThumbnail(thumbnails.Token);
+                if(!closing && generation==viewGeneration)picture.Source=source;
+            }catch(OperationCanceledException){}
+            catch(Exception){
+                if(!closing && generation==viewGeneration)card.Children.Insert(0,UI.T("文件不可用",12));
+            }
+        }
         Grid Card(Scene item,double w){
-            var card=new Grid{Width=w,Height=w*.5625,Background=UI.B("#1A2233"),Cursor=Cursors.Hand};
+            var card=new Grid{Width=w,Height=w*.5625,Background=UI.B("#1A2233"),Cursor=Cursors.Hand,Tag=item};
             UI.Round(card,14);UI.Space(card,9,8,9,12);
             try{
-                if(!item.Video)card.Children.Add(new Image{Source=item.Load(520),HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center,Stretch=Stretch.UniformToFill});
+                if(!item.Video){
+                    var picture=new Image{Source=item.Thumbnail,HorizontalAlignment=HorizontalAlignment.Center,
+                        VerticalAlignment=VerticalAlignment.Center,Stretch=Stretch.UniformToFill};
+                    card.Children.Add(picture);
+                    if(picture.Source==null)FillThumbnail(item,picture,card);
+                }
                 else {
                     var icon=UI.T("▶",28,"#D1E6FF");icon.HorizontalAlignment=HorizontalAlignment.Center;card.Children.Add(icon);
                     if(page==1 && (filter=="全部" || filter=="视频" || filter=="收藏"))
@@ -322,12 +370,7 @@ namespace Immersion {
                 UI.Space(heart,0,8,12);card.Children.Add(heart);
             }
             Hover(card);
-            card.MouseLeftButtonUp+=delegate{
-                if(page==1){LocalPreview(item);return;}
-                returnPage=page;index=lib.Items.IndexOf(item);
-                initialized=false;search.Clear();initialized=true;
-                detail=true;paused=false;page=0;Draw();
-            };
+            card.MouseLeftButtonUp+=delegate{LocalPreview(item);};
             if(item.Id==0)card.ContextMenu=LocalMenu(item);
             return card;
         }
@@ -385,8 +428,55 @@ namespace Immersion {
             };
             box.MouseEnter+=delegate{change(1.035);};box.MouseLeave+=delegate{change(1);};
         }
+        void AlignDock(int alignment){
+            int previous=lib.DockAlign;
+            bool locked=lib.DockLocked;
+            var x=lib.DockX;var y=lib.DockY;
+            lib.DockAlign=alignment;lib.DockLocked=true;
+            lib.DockX=lib.DockY=null;
+            if(!Save()){
+                lib.DockAlign=previous;lib.DockLocked=locked;
+                lib.DockX=x;lib.DockY=y;
+                return;
+            }
+            if(tools.Dock!=null)tools.Dock.ApplyAlignment();
+            Draw();
+        }
+        void TogglePositionLock(bool dock){
+            if(dock)lib.DockLocked=!lib.DockLocked;else lib.ClockLocked=!lib.ClockLocked;
+            if(!Save()){
+                if(dock)lib.DockLocked=!lib.DockLocked;else lib.ClockLocked=!lib.ClockLocked;
+                return;
+            }
+            if(dock && tools.Dock!=null)tools.Dock.RefreshPositionLock();
+            Draw();
+        }
+        static Border ToolSwitch(bool on,bool small){
+            var knob=UI.Box("#FFFFFF",10,null);knob.Width=knob.Height=small?13:15;
+            knob.HorizontalAlignment=on?HorizontalAlignment.Right:HorizontalAlignment.Left;
+            knob.Effect=new DropShadowEffect{BlurRadius=4,ShadowDepth=1,Opacity=.28};
+            var track=UI.Box(on?"#519DFF":"#66314766",13,knob,small?2:3);
+            track.BorderBrush=UI.B("#54E7F2FF");track.BorderThickness=new Thickness(1);
+            track.Width=small?33:39;track.Height=small?19:23;
+            return track;
+        }
+        Button PositionLock(bool dock){
+            bool locked=dock?lib.DockLocked:lib.ClockLocked;
+            var button=UI.Btn("",()=>TogglePositionLock(dock),false,94);
+            button.Height=25;button.Background=Brushes.Transparent;
+            button.HorizontalAlignment=HorizontalAlignment.Right;
+            var row=UI.Row();
+            var label=UI.T("锁定位置",12,"#F4F9FF");
+            UI.Space(label,0,0,6);row.Children.Add(label);row.Children.Add(ToolSwitch(locked,true));
+            button.Content=row;
+            button.ToolTip=locked?"关闭后可拖动":dock?"固定当前位置，选择对齐方式也会自动锁定":"固定时钟当前位置";
+            System.Windows.Automation.AutomationProperties.SetName(button,(dock?"Dock":"桌面时钟")+" 锁定位置");
+            System.Windows.Automation.AutomationProperties.SetHelpText(button,locked?"已锁定":"可拖动");
+            button.MouseLeftButtonUp+=delegate(object sender,MouseButtonEventArgs e){e.Handled=true;};
+            return button;
+        }
         void AddTool(Panel cards,double w,string no,string title,string desc,bool on,Action act){
-            if(!Matches(title+desc+(no=="01"?" 居左 居中 居右":"")+(no=="05"?"任务栏透明 始终显示 自动隐藏 全部隐藏":"")))return;
+            if(!Matches(title+desc+(no=="01"?" 居左 居中 居右 锁定位置":no=="03"?" 锁定位置":"")+(no=="05"?"任务栏透明 始终显示 自动隐藏 全部隐藏":"")))return;
             int n=int.Parse(no)-1;
             string[] paths={
                 "M3 4 H21 Q23 4 23 6 V18 Q23 20 21 20 H3 Q1 20 1 18 V6 Q1 4 3 4 Z M6 15 H8 M11 15 H13 M16 15 H18",
@@ -406,21 +496,23 @@ namespace Immersion {
             tile.Width=tile.Height=compact?32:37;tile.VerticalAlignment=VerticalAlignment.Top;tile.HorizontalAlignment=HorizontalAlignment.Left;
             grid.Children.Add(tile);
             var words=new StackPanel{VerticalAlignment=VerticalAlignment.Bottom};
-            words.Children.Add(UI.T(title,compact?16:17,"#FFFFFF",true));
+            var heading=UI.T(title,compact?16:17,"#FFFFFF",true);
+            if(n==0 || n==2){
+                var titleRow=new Grid();
+                heading.HorizontalAlignment=HorizontalAlignment.Left;
+                titleRow.Children.Add(heading);titleRow.Children.Add(PositionLock(n==0));
+                words.Children.Add(titleRow);
+            }else words.Children.Add(heading);
             if(n==0){
                 var positions=UI.Row();
                 string[] labels={"居左","居中","居右"};
                 for(int i=0;i<labels.Length;i++){
                     int alignment=i-1;
-                    var option=UI.Btn(labels[i],delegate{
-                        int previous=lib.DockAlign;
-                        lib.DockAlign=alignment;
-                        if(!Save()){lib.DockAlign=previous;return;}
-                        if(tools.Dock!=null)tools.Dock.ApplyAlignment();
-                        Draw();
-                    },alignment==lib.DockAlign,56);
+                    bool selected=!lib.DockX.HasValue && alignment==lib.DockAlign;
+                    var option=UI.Btn(labels[i],()=>AlignDock(alignment),selected,56);
                     option.Height=compact?23:25;option.FontSize=12;
-                    if(alignment!=lib.DockAlign)option.Background=Brushes.Transparent;
+                    if(!selected)option.Background=Brushes.Transparent;
+                    option.ToolTip=labels[i]+"并锁定位置";
                     System.Windows.Automation.AutomationProperties.SetName(option,"Dock "+labels[i]);
                     positions.Children.Add(option);
                 }
@@ -429,7 +521,10 @@ namespace Immersion {
                 alignBar.MouseLeftButtonUp+=delegate(object sender,MouseButtonEventArgs e){e.Handled=true;};
                 UI.Space(alignBar,0,compact?3:6);words.Children.Add(alignBar);
             }else{
-                var sub=UI.T(desc,12,"#E4EEFF");UI.Space(sub,0,5);words.Children.Add(sub);
+                var sub=UI.T(desc,12,"#E4EEFF");
+                if(n==2){sub.Height=compact?29:31;UI.Space(sub,0,compact?3:6);}
+                else UI.Space(sub,0,5);
+                words.Children.Add(sub);
             }
             grid.Children.Add(words);
             if(n==4){
@@ -438,12 +533,8 @@ namespace Immersion {
                 more.Background=UI.B(on?"#BA509FFF":"#48233352");UI.Space(more,0,3);
                 grid.Children.Add(more);
             }else{
-                var knob=UI.Box("#FFFFFF",10,null);knob.Width=knob.Height=15;
-                knob.HorizontalAlignment=on?HorizontalAlignment.Right:HorizontalAlignment.Left;
-                knob.Effect=new DropShadowEffect{BlurRadius=4,ShadowDepth=1,Opacity=.28};
-                var track=UI.Box(on?"#519DFF":"#66314766",13,knob,3);
-                track.BorderBrush=UI.B("#54E7F2FF");track.BorderThickness=new Thickness(1);
-                track.Width=39;track.Height=23;track.VerticalAlignment=VerticalAlignment.Top;track.HorizontalAlignment=HorizontalAlignment.Right;
+                var track=ToolSwitch(on,false);
+                track.VerticalAlignment=VerticalAlignment.Top;track.HorizontalAlignment=HorizontalAlignment.Right;
                 UI.Space(track,0,5);grid.Children.Add(track);
             }
             var panel=FrostedControl(Pane(grid,24,0,2),tones[n],false);panel.Width=w;
@@ -486,7 +577,7 @@ namespace Immersion {
             try{
                 if(desktop==null){
                     next=new Wallpaper(item,lib.Effects,delegate(string msg){
-                        if(desktop==next){DetachWallpaper();if(IsVisible && page!=1)Go(2);Notify(msg);}
+                        if(desktop==next){DetachWallpaper();if(IsVisible && page!=1)Go(1);Notify(msg);}
                     });
                     if(!next.Attach(fromLogin))throw new InvalidOperationException();
                     desktop=next;
