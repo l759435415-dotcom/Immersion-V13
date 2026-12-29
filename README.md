@@ -6,6 +6,8 @@
 
 ## [下载 Immersion 13.0.4 · Windows x64（EXE）](https://github.com/l759435415-dotcom/Immersion-V13/releases/download/v13.0.4/Immersion-V13-Windows-x64.exe)
 
+**新用户请直接下载[最新正式版](https://github.com/l759435415-dotcom/Immersion-V13/releases/latest/download/Immersion-V13-Windows-x64.exe)，无需先安装旧版，也不用逐版升级。**
+
 [查看发布说明和文件校验值](https://github.com/l759435415-dotcom/Immersion-V13/releases/tag/v13.0.4) · 适用于 Windows 10 1809 及以上版本和 Windows 11，需 .NET Framework 4.8。
 
 > [!IMPORTANT]
